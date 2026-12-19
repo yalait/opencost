@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
+	"regexp"
 	"time"
 
 	coreenv "github.com/opencost/opencost/core/pkg/env"
@@ -19,6 +20,15 @@ const (
 	ServiceCA = `/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt`
 )
 
+var prometheusLabelNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+func validatePrometheusLabelName(envVar, label string) error {
+	if !prometheusLabelNameRegex.MatchString(label) {
+		return fmt.Errorf("%s must be a valid Prometheus label name, got %q", envVar, label)
+	}
+	return nil
+}
+
 type OpenCostPrometheusConfig struct {
 	ServerEndpoint        string
 	Version               string
@@ -32,6 +42,9 @@ type OpenCostPrometheusConfig struct {
 	ClusterLabel          string
 	ClusterID             string
 	ClusterFilter         string
+	NodeLabel             string
+	ContainerNameLabel    string
+	NodeUIDLabel          string
 	DataResolution        time.Duration
 	DataResolutionMinutes int
 }
@@ -62,6 +75,21 @@ func NewOpenCostPrometheusConfigFromEnv() (*OpenCostPrometheusConfig, error) {
 	clusterId := coreenv.GetClusterID()
 	clusterLabel := env.GetPromClusterLabel()
 	clusterFilter := env.GetPromClusterFilter()
+
+	nodeLabel := env.GetPromNodeLabel()
+	if err := validatePrometheusLabelName(env.PromNodeLabelEnvVar, nodeLabel); err != nil {
+		return nil, err
+	}
+	containerNameLabel := env.GetPromContainerNameLabel()
+	if err := validatePrometheusLabelName(env.PromContainerNameLabelEnvVar, containerNameLabel); err != nil {
+		return nil, err
+	}
+	nodeUIDLabel := env.GetPromNodeUIDLabel()
+	if nodeUIDLabel != "" {
+		if err := validatePrometheusLabelName(env.PromNodeUIDLabelEnvVar, nodeUIDLabel); err != nil {
+			return nil, err
+		}
+	}
 
 	var rateLimitRetryOpts *RateLimitRetryOpts = nil
 	if env.IsPrometheusRetryOnRateLimitResponse() {
@@ -149,6 +177,9 @@ func NewOpenCostPrometheusConfigFromEnv() (*OpenCostPrometheusConfig, error) {
 		ClusterLabel:          clusterLabel,
 		ClusterID:             clusterId,
 		ClusterFilter:         clusterFilter,
+		NodeLabel:             nodeLabel,
+		ContainerNameLabel:    containerNameLabel,
+		NodeUIDLabel:          nodeUIDLabel,
 		DataResolution:        dataResolution,
 		DataResolutionMinutes: resolutionMinutes,
 	}, nil

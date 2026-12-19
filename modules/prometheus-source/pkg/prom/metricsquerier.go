@@ -2,6 +2,7 @@ package prom
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
@@ -514,9 +515,58 @@ func (pds *PrometheusMetricsQuerier) QueryNodeActiveMinutes(start, end time.Time
 	return source.NewFuture(source.DecodeNodeActiveMinutesResult, ctx.QueryAtTime(queryActiveMins, end))
 }
 
+func buildNodeCPUModeTotalQuery(cfg *OpenCostPrometheusConfig, durStr string, minsPerResolution int) string {
+	nodeLabel := cfg.NodeLabel
+	if nodeLabel == "" {
+		nodeLabel = source.KubernetesNodeLabel
+	}
+
+	nodeRate := fmt.Sprintf(`rate(node_cpu_seconds_total{%s}[%s:%dm])`, cfg.ClusterFilter, durStr, minsPerResolution)
+	if nodeLabel != source.KubernetesNodeLabel {
+		nodeRate = fmt.Sprintf(`label_replace(%s, %q, "$1", %q, "(.*)")`, nodeRate, source.KubernetesNodeLabel, nodeLabel)
+	}
+
+	groupLabels := []string{source.KubernetesNodeLabel}
+	if cfg.NodeUIDLabel != "" {
+		groupLabels = append(groupLabels, cfg.NodeUIDLabel)
+	}
+	groupLabels = append(groupLabels, cfg.ClusterLabel, "mode")
+
+	return fmt.Sprintf(`sum(%s) by (%s)`, nodeRate, strings.Join(groupLabels, ", "))
+}
+
+func buildNodeRAMPercentQuery(cfg *OpenCostPrometheusConfig, durStr string, minsPerResolution int, namespaceSelector string) string {
+	containerNameLabel := cfg.ContainerNameLabel
+	if containerNameLabel == "" {
+		containerNameLabel = "container_name"
+	}
+
+	instanceGroupLabels := []string{"instance"}
+	nodeGroupLabels := []string{"node"}
+	if cfg.NodeUIDLabel != "" {
+		instanceGroupLabels = append(instanceGroupLabels, cfg.NodeUIDLabel)
+		nodeGroupLabels = append(nodeGroupLabels, cfg.NodeUIDLabel)
+	}
+	instanceGroupLabels = append(instanceGroupLabels, cfg.ClusterLabel)
+	nodeGroupLabels = append(nodeGroupLabels, cfg.ClusterLabel)
+
+	instanceBy := strings.Join(instanceGroupLabels, ", ")
+	nodeBy := strings.Join(nodeGroupLabels, ", ")
+
+	return fmt.Sprintf(
+		`sum(sum_over_time(container_memory_working_set_bytes{%[1]s!="POD",%[1]s!="",%[2]s, %[3]s}[%[4]s:%[5]dm])) by (%[6]s) / avg(label_replace(sum(sum_over_time(kube_node_status_capacity_memory_bytes{%[3]s}[%[4]s:%[5]dm])) by (%[7]s), "instance", "$1", "node", "(.*)")) by (%[6]s)`,
+		containerNameLabel,
+		namespaceSelector,
+		cfg.ClusterFilter,
+		durStr,
+		minsPerResolution,
+		instanceBy,
+		nodeBy,
+	)
+}
+
 func (pds *PrometheusMetricsQuerier) QueryNodeCPUModeTotal(start, end time.Time) *source.Future[source.NodeCPUModeTotalResult] {
 	const queryName = "QueryNodeCPUModeTotal"
-	const nodeCPUModeTotalQuery = `sum(rate(node_cpu_seconds_total{%s}[%s:%dm])) by (kubernetes_node, uid, %s, mode)`
 
 	cfg := pds.promConfig
 	minsPerResolution := cfg.DataResolutionMinutes
@@ -526,7 +576,7 @@ func (pds *PrometheusMetricsQuerier) QueryNodeCPUModeTotal(start, end time.Time)
 		panic("failed to parse duration string passed to QueryNodeCPUModeTotal")
 	}
 
-	queryCPUModeTotal := fmt.Sprintf(nodeCPUModeTotalQuery, cfg.ClusterFilter, durStr, minsPerResolution, cfg.ClusterLabel)
+	queryCPUModeTotal := buildNodeCPUModeTotalQuery(cfg, durStr, minsPerResolution)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryCPUModeTotal)
 
 	ctx := pds.promContexts.NewNamedContext(ClusterContextName)
@@ -534,7 +584,6 @@ func (pds *PrometheusMetricsQuerier) QueryNodeCPUModeTotal(start, end time.Time)
 }
 func (pds *PrometheusMetricsQuerier) QueryNodeRAMSystemPercent(start, end time.Time) *source.Future[source.NodeRAMSystemPercentResult] {
 	const queryName = "QueryNodeRAMSystemPercent"
-	const nodeRAMSystemPctQuery = `sum(sum_over_time(container_memory_working_set_bytes{container_name!="POD",container_name!="",namespace="kube-system", %s}[%s:%dm])) by (instance, uid, %s) / avg(label_replace(sum(sum_over_time(kube_node_status_capacity_memory_bytes{%s}[%s:%dm])) by (node, uid, %s), "instance", "$1", "node", "(.*)")) by (instance, uid, %s)`
 
 	cfg := pds.promConfig
 	minsPerResolution := cfg.DataResolutionMinutes
@@ -544,7 +593,7 @@ func (pds *PrometheusMetricsQuerier) QueryNodeRAMSystemPercent(start, end time.T
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryRAMSystemPct := fmt.Sprintf(nodeRAMSystemPctQuery, cfg.ClusterFilter, durStr, minsPerResolution, cfg.ClusterLabel, cfg.ClusterFilter, durStr, minsPerResolution, cfg.ClusterLabel, cfg.ClusterLabel)
+	queryRAMSystemPct := buildNodeRAMPercentQuery(cfg, durStr, minsPerResolution, `namespace="kube-system"`)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryRAMSystemPct)
 
 	ctx := pds.promContexts.NewNamedContext(ClusterContextName)
@@ -553,7 +602,6 @@ func (pds *PrometheusMetricsQuerier) QueryNodeRAMSystemPercent(start, end time.T
 
 func (pds *PrometheusMetricsQuerier) QueryNodeRAMUserPercent(start, end time.Time) *source.Future[source.NodeRAMUserPercentResult] {
 	const queryName = "QueryNodeRAMUserPercent"
-	const nodeRAMUserPctQuery = `sum(sum_over_time(container_memory_working_set_bytes{container_name!="POD",container_name!="",namespace!="kube-system", %s}[%s:%dm])) by (instance, uid, %s) / avg(label_replace(sum(sum_over_time(kube_node_status_capacity_memory_bytes{%s}[%s:%dm])) by (node, uid, %s), "instance", "$1", "node", "(.*)")) by (instance, uid, %s)`
 
 	cfg := pds.promConfig
 	minsPerResolution := cfg.DataResolutionMinutes
@@ -563,7 +611,7 @@ func (pds *PrometheusMetricsQuerier) QueryNodeRAMUserPercent(start, end time.Tim
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryRAMUserPct := fmt.Sprintf(nodeRAMUserPctQuery, cfg.ClusterFilter, durStr, minsPerResolution, cfg.ClusterLabel, cfg.ClusterFilter, durStr, minsPerResolution, cfg.ClusterLabel, cfg.ClusterLabel)
+	queryRAMUserPct := buildNodeRAMPercentQuery(cfg, durStr, minsPerResolution, `namespace!="kube-system"`)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryRAMUserPct)
 
 	ctx := pds.promContexts.NewNamedContext(ClusterContextName)

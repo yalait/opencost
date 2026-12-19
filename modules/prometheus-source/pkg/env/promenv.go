@@ -2,6 +2,7 @@ package env
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"time"
 
@@ -23,8 +24,11 @@ const (
 	PrometheusMaxQueryDurationMinutesEnvVar = "PROMETHEUS_MAX_QUERY_DURATION_MINUTES"
 	PrometheusQueryResolutionSecondsEnvVar  = "PROMETHEUS_QUERY_RESOLUTION_SECONDS"
 
-	MaxQueryConcurrencyEnvVar = "MAX_QUERY_CONCURRENCY"
-	PromClusterIDLabelEnvVar  = "PROM_CLUSTER_ID_LABEL"
+	MaxQueryConcurrencyEnvVar    = "MAX_QUERY_CONCURRENCY"
+	PromClusterIDLabelEnvVar     = "PROM_CLUSTER_ID_LABEL"
+	PromNodeLabelEnvVar          = "PROM_NODE_LABEL"
+	PromContainerNameLabelEnvVar = "PROM_CONTAINER_NAME_LABEL"
+	PromNodeUIDLabelEnvVar       = "PROM_NODE_UID_LABEL"
 
 	PrometheusHeaderXScopeOrgIdEnvVar = "PROMETHEUS_HEADER_X_SCOPE_ORGID"
 	InsecureSkipVerifyEnvVar          = "INSECURE_SKIP_VERIFY"
@@ -174,6 +178,24 @@ func GetPrometheusMaxQueryDuration() time.Duration {
 // GetPromClusterLabel returns the environment variable value for PromClusterIDLabel
 func GetPromClusterLabel() string {
 	return env.Get(PromClusterIDLabelEnvVar, "cluster_id")
+}
+
+// GetPromNodeLabel returns the label used by node-level metrics to identify the Kubernetes node.
+func GetPromNodeLabel() string {
+	return env.Get(PromNodeLabelEnvVar, "kubernetes_node")
+}
+
+// GetPromContainerNameLabel returns the label used by container memory metrics in node RAM utilization queries.
+func GetPromContainerNameLabel() string {
+	return env.Get(PromContainerNameLabelEnvVar, "container_name")
+}
+
+// GetPromNodeUIDLabel returns the label used to correlate node metrics. An explicitly empty value disables UID correlation.
+func GetPromNodeUIDLabel() string {
+	if value, ok := os.LookupEnv(PromNodeUIDLabelEnvVar); ok {
+		return value
+	}
+	return "uid"
 }
 
 // GetPromClusterFilter returns environment variable value CurrentClusterIdFilterEnabledVar which
