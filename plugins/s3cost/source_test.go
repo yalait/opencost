@@ -66,6 +66,44 @@ func TestS3SourceDownloadsDailyObjectAndSignsRequest(t *testing.T) {
 	}
 }
 
+func TestS3SourceDeduplicatesSameDailyKey(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write([]byte("date,service_id,cost\n2026-12-01,svc,10\n"))
+	}))
+	defer server.Close()
+	cfg := &Config{
+		TimezoneLocation:       time.UTC,
+		RequestTimeoutDuration: 5 * time.Second,
+		Source: SourceConfig{
+			Type:   "s3",
+			Format: "csv",
+			S3: &S3Config{
+				Bucket:        "b",
+				ObjectPattern: "{date}.csv",
+				Endpoint:      server.URL,
+				Region:        "us-east-1",
+				PathStyle:     new(true),
+				DateLayout:    "200601",
+				Delimiter:     ",",
+			},
+		},
+	}
+	source, err := newS3DocumentSource(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	docs, err := source.Documents(context.Background(), start, start.Add(48*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 1 || requests != 1 {
+		t.Fatalf("docs = %d, requests = %d, want 1/1", len(docs), requests)
+	}
+}
+
 func TestS3SourceSkipsMissingDailyObject(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)

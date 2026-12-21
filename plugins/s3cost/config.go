@@ -204,6 +204,9 @@ func normalizeS3(s *S3Config) error {
 	if s.Bucket == "" {
 		return fmt.Errorf("source.s3.bucket is required")
 	}
+	if !validBucketName(s.Bucket) {
+		return fmt.Errorf("source.s3.bucket contains invalid characters")
+	}
 	s.Prefix = strings.TrimSpace(s.Prefix)
 	if s.Prefix == "" {
 		s.Prefix = strings.TrimSpace(os.Getenv("S3_PREFIX"))
@@ -221,7 +224,16 @@ func normalizeS3(s *S3Config) error {
 	}
 	u, err := url.Parse(s.Endpoint)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return fmt.Errorf("invalid source.s3.endpoint %q", s.Endpoint)
+		return fmt.Errorf("invalid source.s3.endpoint")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("source.s3.endpoint must not contain userinfo, query or fragment")
+	}
+	host := strings.ToLower(u.Hostname())
+	secure := u.Scheme == "https"
+	local := u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1")
+	if !secure && !local {
+		return fmt.Errorf("source.s3.endpoint must use https")
 	}
 	s.Region = strings.TrimSpace(s.Region)
 	if s.Region == "" {
@@ -262,6 +274,19 @@ func firstEnv(names ...string) string {
 		}
 	}
 	return ""
+}
+
+func validBucketName(bucket string) bool {
+	if len(bucket) == 0 || len(bucket) > 255 || strings.Contains(bucket, "..") {
+		return false
+	}
+	for _, r := range bucket {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func (c *Config) dateLocation() *time.Location {

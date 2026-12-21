@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -39,11 +40,19 @@ type fileDocumentSource struct {
 
 func (s *fileDocumentSource) Documents(_ context.Context, _, _ time.Time) ([]sourceDocument, error) {
 	p := s.cfg.Source.File.Path
-	data, err := os.ReadFile(p)
+	f, err := os.Open(p)
 	if err != nil {
-		return nil, fmt.Errorf("read file %s: %w", p, err)
+		return nil, fmt.Errorf("read source file: %w", err)
 	}
-	return parseDocument(data, p, s.cfg.Source.Format, s.cfg.Source.File.Delimiter, nil)
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxDocumentBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read source file: %w", err)
+	}
+	if len(data) > maxDocumentBytes {
+		return nil, fmt.Errorf("source file exceeds size limit")
+	}
+	return parseDocument(data, path.Base(p), s.cfg.Source.Format, s.cfg.Source.File.Delimiter, nil)
 }
 
 type s3DocumentSource struct {
@@ -64,9 +73,14 @@ func newS3DocumentSource(cfg *Config) (*s3DocumentSource, error) {
 		return nil, fmt.Errorf("s3 source config is missing")
 	}
 	return &s3DocumentSource{
-		cfg:        cfg,
-		httpClient: &http.Client{Timeout: cfg.RequestTimeoutDuration},
-		cache:      make(map[string]cachedDocument),
+		cfg: cfg,
+		httpClient: &http.Client{
+			Timeout: cfg.RequestTimeoutDuration,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		cache: make(map[string]cachedDocument),
 	}, nil
 }
 
@@ -79,9 +93,15 @@ func (s *s3DocumentSource) Documents(ctx context.Context, start, end time.Time) 
 		endLocal := end.In(loc)
 		day := time.Date(startLocal.Year(), startLocal.Month(), startLocal.Day(), 0, 0, 0, 0, loc)
 		all := make([]sourceDocument, 0)
+		seenKeys := make(map[string]struct{})
 		for day.Before(endLocal) {
 			dayValue := day
 			key := s.objectKey(pattern, s3cfg.DateLayout, dayValue)
+			if _, seen := seenKeys[key]; seen {
+				day = day.AddDate(0, 0, 1)
+				continue
+			}
+			seenKeys[key] = struct{}{}
 			documents, err := s.fetch(ctx, key, &dayValue)
 			if err != nil {
 				if errors.Is(err, errObjectNotFound) {
@@ -124,18 +144,44 @@ func (s *s3DocumentSource) fetch(ctx context.Context, key string, fallbackDate *
 		return nil, err
 	}
 	defer body.Close()
-	data, err := io.ReadAll(body)
+	data, err := io.ReadAll(io.LimitReader(body, maxDocumentBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read S3 object %s: %w", key, err)
+		return nil, fmt.Errorf("read S3 object: %w", err)
+	}
+	if len(data) > maxDocumentBytes {
+		return nil, fmt.Errorf("S3 object exceeds size limit")
 	}
 	docs, err := parseDocument(data, key, s.cfg.Source.Format, s.cfg.Source.S3.Delimiter, fallbackDate)
 	if err != nil {
 		return nil, err
 	}
 	s.cacheMu.Lock()
+	s.evictLocked(now)
+	for len(s.cache) >= 128 {
+		var oldestKey string
+		var oldestTime time.Time
+		for cacheKey, entry := range s.cache {
+			if oldestKey == "" || entry.fetchedAt.Before(oldestTime) {
+				oldestKey = cacheKey
+				oldestTime = entry.fetchedAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(s.cache, oldestKey)
+	}
 	s.cache[key] = cachedDocument{documents: docs, fetchedAt: now}
 	s.cacheMu.Unlock()
 	return cloneDocuments(docs), nil
+}
+
+func (s *s3DocumentSource) evictLocked(now time.Time) {
+	for cacheKey, entry := range s.cache {
+		if now.Sub(entry.fetchedAt) >= 30*time.Minute {
+			delete(s.cache, cacheKey)
+		}
+	}
 }
 
 func cloneDocuments(input []sourceDocument) []sourceDocument {
@@ -155,35 +201,39 @@ func (s *s3DocumentSource) getObject(ctx context.Context, key string) (io.ReadCl
 	s3cfg := s.cfg.Source.S3
 	endpoint, err := url.Parse(s3cfg.Endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("parse S3 endpoint: %w", err)
+		return nil, fmt.Errorf("parse S3 endpoint")
 	}
 	u := *endpoint
+	basePath := strings.TrimRight(u.Path, "/")
 	if s3cfg.PathStyle == nil || *s3cfg.PathStyle {
-		u.Path = strings.TrimRight(u.Path, "/") + "/" + s3cfg.Bucket + "/" + key
+		u.Path = basePath + "/" + s3cfg.Bucket + "/" + key
 	} else {
 		u.Host = s3cfg.Bucket + "." + u.Host
-		u.Path = strings.TrimRight(u.Path, "/") + "/" + key
+		u.Path = basePath + "/" + key
 	}
-	u.RawPath = ""
+	encodedPath := awsEncodePath(u.Path)
+	u.RawPath = encodedPath
+	if u.EscapedPath() != encodedPath {
+		return nil, fmt.Errorf("invalid S3 object path")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, fmt.Errorf("create S3 request for %s: %w", key, err)
+		return nil, fmt.Errorf("create S3 request")
 	}
 	if s3cfg.AccessKey != "" && s3cfg.SecretKey != "" {
 		signS3Request(req, s3cfg, time.Now().UTC())
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("get S3 object %s: %w", key, err)
+		return nil, fmt.Errorf("get S3 object: request failed")
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		resp.Body.Close()
 		return nil, errObjectNotFound
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		return nil, fmt.Errorf("get S3 object %s: status %s: %s", key, resp.Status, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("get S3 object: status %s", resp.Status)
 	}
 	return resp.Body, nil
 }
@@ -228,6 +278,27 @@ func signS3Request(req *http.Request, cfg *S3Config, now time.Time) {
 	req.Header.Set("X-Amz-Date", amzDate)
 	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+cfg.AccessKey+"/"+dateStamp+"/"+cfg.Region+"/s3/aws4_request, SignedHeaders="+signedHeaders+", Signature="+signature)
+}
+
+func awsEncodePath(value string) string {
+	segments := strings.Split(value, "/")
+	for i := range segments {
+		segments[i] = awsURIEncode(segments[i])
+	}
+	return strings.Join(segments, "/")
+}
+
+func awsURIEncode(value string) string {
+	var b strings.Builder
+	for i := range len(value) {
+		c := value[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteString(fmt.Sprintf("%%%02X", c))
+	}
+	return b.String()
 }
 
 func sha256Hex(value string) string {

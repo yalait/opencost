@@ -43,41 +43,54 @@ func (p *S3CostPlugin) GetCustomCosts(req *pb.CustomCostRequest) []*pb.CustomCos
 	if req.GetResolution() != nil {
 		resolution = req.GetResolution().AsDuration()
 	}
+	if resolution < time.Minute || resolution%time.Minute != 0 {
+		return []*pb.CustomCostResponse{errorResponse("resolution must be a positive multiple of one minute")}
+	}
+	if end.Sub(start)%resolution != 0 {
+		return []*pb.CustomCostResponse{errorResponse("request range must be divisible by resolution")}
+	}
 	windows, err := opencost.GetWindows(start, end, resolution)
 	if err != nil {
-		return []*pb.CustomCostResponse{errorResponse(fmt.Sprintf("invalid request window: %v", err))}
+		return []*pb.CustomCostResponse{errorResponse("invalid request window")}
+	}
+	if resolution < 24*time.Hour {
+		responses := make([]*pb.CustomCostResponse, 0, len(windows))
+		for _, window := range windows {
+			response := p.newResponse(window.Start().UTC(), window.End().UTC())
+			response.Metadata["granularity"] = "daily"
+			responses = append(responses, response)
+		}
+		return responses
 	}
 	rows, err := p.loadRows(context.Background(), start, end)
 	if err != nil {
 		return []*pb.CustomCostResponse{errorResponse(err.Error())}
 	}
-
 	responses := make([]*pb.CustomCostResponse, 0, len(windows))
 	for _, window := range windows {
 		ws := window.Start().UTC()
 		we := window.End().UTC()
-		response := &pb.CustomCostResponse{
-			Metadata: map[string]string{
-				"plugin": p.domain,
-				"source": p.config.Source.Type,
-			},
-			CostSource: p.config.CostSource,
-			Domain:     p.domain,
-			Version:    pluginVersion,
-			Start:      timestamppb.New(ws),
-			End:        timestamppb.New(we),
-		}
-		if we.Sub(ws) < 24*time.Hour {
-			response.Metadata["granularity"] = "daily"
-			responses = append(responses, response)
-			continue
-		}
+		response := p.newResponse(ws, we)
 		if err := p.fillWindow(response, rows, ws, we); err != nil {
 			response.Errors = []string{err.Error()}
 		}
 		responses = append(responses, response)
 	}
 	return responses
+}
+
+func (p *S3CostPlugin) newResponse(start, end time.Time) *pb.CustomCostResponse {
+	return &pb.CustomCostResponse{
+		Metadata: map[string]string{
+			"plugin": p.domain,
+			"source": p.config.Source.Type,
+		},
+		CostSource: p.config.CostSource,
+		Domain:     p.domain,
+		Version:    pluginVersion,
+		Start:      timestamppb.New(start),
+		End:        timestamppb.New(end),
+	}
 }
 
 func (p *S3CostPlugin) loadRows(ctx context.Context, start, end time.Time) ([]costRow, error) {
@@ -94,9 +107,6 @@ func (p *S3CostPlugin) loadRows(ctx context.Context, start, end time.Time) ([]co
 		for _, row := range rows {
 			if !p.matchesFilters(row) {
 				continue
-			}
-			if row.Currency == "" {
-				row.Currency = p.config.Currency
 			}
 			all = append(all, row)
 		}
@@ -182,7 +192,14 @@ func (p *S3CostPlugin) fillWindow(response *pb.CustomCostResponse, rows []costRo
 			currencies[row.Currency] = struct{}{}
 		}
 	}
-	if len(currencies) > 1 && p.config.Currency == "" {
+	if p.config.Currency != "" {
+		for code := range currencies {
+			if code != p.config.Currency {
+				return fmt.Errorf("currency %s conflicts with configured currency %s", code, p.config.Currency)
+			}
+		}
+	}
+	if len(currencies) > 1 {
 		return fmt.Errorf("document contains multiple currencies: %s", strings.Join(sortedKeys(currencies), ", "))
 	}
 	currency := p.config.Currency

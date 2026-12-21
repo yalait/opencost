@@ -72,12 +72,8 @@ func TestPluginGetCustomCostsFromFile(t *testing.T) {
 
 func TestPluginHourlyWindowHasNoDailyCosts(t *testing.T) {
 	dir := t.TempDir()
-	csvPath := filepath.Join(dir, "report.csv")
-	if err := os.WriteFile(csvPath, []byte("date,service_id,cost\n2026-12-21,svc,1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	configPath := filepath.Join(dir, "daily_config.json")
-	config := `{"source":{"type":"file","file":{"path":"` + csvPath + `"}}}`
+	config := `{"source":{"type":"file","file":{"path":"` + filepath.Join(dir, "missing.csv") + `"}}}`
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +104,52 @@ func TestPluginHourlyWindowHasNoDailyCosts(t *testing.T) {
 		if resp.Metadata["granularity"] != "daily" {
 			t.Errorf("granularity = %q, want daily", resp.Metadata["granularity"])
 		}
+	}
+}
+
+func TestPluginRejectsInvalidResolution(t *testing.T) {
+	cfg := &Config{CostSource: "cloud", AccountName: "acct", TimezoneLocation: time.UTC, Source: SourceConfig{Type: "file", File: &FileConfig{Path: "/nonexistent"}}}
+	plugin := &S3CostPlugin{config: cfg, domain: "s3cost"}
+	day := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	for _, resolution := range []time.Duration{0, -time.Hour, 30 * time.Second} {
+		responses := plugin.GetCustomCosts(&pb.CustomCostRequest{
+			Start:      timestamppb.New(day),
+			End:        timestamppb.New(day.Add(24 * time.Hour)),
+			Resolution: durationpb.New(resolution),
+		})
+		if len(responses) != 1 || len(responses[0].Errors) == 0 {
+			t.Errorf("resolution %v: responses = %+v, want error", resolution, responses)
+		}
+	}
+}
+
+func TestPluginRejectsConflictingCurrency(t *testing.T) {
+	dir := t.TempDir()
+	csvPath := filepath.Join(dir, "report.csv")
+	if err := os.WriteFile(csvPath, []byte("date,service_id,cost,currency\n2026-12-21,svc,1,EUR\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "money_config.json")
+	config := `{"currency":"USD","source":{"type":"file","file":{"path":"` + csvPath + `"}}}`
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, domain, err := loadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugin, err := newS3CostPlugin(cfg, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	responses := plugin.GetCustomCosts(&pb.CustomCostRequest{
+		Start:      timestamppb.New(day),
+		End:        timestamppb.New(day.Add(24 * time.Hour)),
+		Resolution: durationpb.New(24 * time.Hour),
+	})
+	if len(responses) != 1 || len(responses[0].Errors) == 0 {
+		t.Fatalf("responses = %+v, want currency conflict error", responses)
 	}
 }
 

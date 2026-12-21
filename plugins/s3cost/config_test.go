@@ -129,6 +129,81 @@ func TestParseDateExcelSerial(t *testing.T) {
 	}
 }
 
+func TestParseNumberAmbiguityAndPrecision(t *testing.T) {
+	cases := []struct {
+		input   string
+		want    float64
+		wantErr bool
+	}{
+		{input: "0,125", want: 0.125},
+		{input: "12,5", want: 12.5},
+		{input: "1,234.56", want: 1234.56},
+		{input: "1.234,56", want: 1234.56},
+		{input: "1,234,567", want: 1234567},
+		{input: "12,34,5", wantErr: true},
+		{input: "NaN", wantErr: true},
+		{input: "Inf", wantErr: true},
+	}
+	for _, tc := range cases {
+		got, err := parseNumber(tc.input)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("parseNumber(%q) error = nil, want error", tc.input)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("parseNumber(%q) error = %v", tc.input, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("parseNumber(%q) = %v, want %v", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestMissingConfiguredHeaderDoesNotReadColumnZero(t *testing.T) {
+	cfg := &Config{
+		Fields:           FieldMapping{Credit: "missing_credit"},
+		DateLayouts:      []string{"2006-01-02", "20060102"},
+		TimezoneLocation: time.UTC,
+	}
+	doc := sourceDocument{
+		Name:    "report.csv",
+		Headers: []string{"date", "service_id", "cost"},
+		Rows:    [][]string{{"20260101", "svc", "10"}},
+	}
+	rows, err := parseRows(doc, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].BilledCost != 10 {
+		t.Fatalf("rows = %+v, want billed cost 10 without missing credit column", rows)
+	}
+}
+
+func TestAWSEncodePathReservedCharacters(t *testing.T) {
+	got := awsEncodePath("/bucket/a+b=c:d/report file.csv")
+	want := "/bucket/a%2Bb%3Dc%3Ad/report%20file.csv"
+	if got != want {
+		t.Errorf("awsEncodePath() = %q, want %q", got, want)
+	}
+}
+
+func TestExcelSerialNonUTCTimezone(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Kathmandu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseDateValue("46377", []string{"2006-01-02"}, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Format("2006-01-02") != "2026-12-21" {
+		t.Errorf("date = %s, want 2026-12-21", got.Format("2006-01-02"))
+	}
+}
+
 func buildTestXLSX(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
