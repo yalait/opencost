@@ -1,0 +1,313 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	pb "github.com/opencost/opencost/core/pkg/model/pb"
+	"github.com/opencost/opencost/core/pkg/opencost"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+const pluginVersion = "v1"
+
+type S3CostPlugin struct {
+	config *Config
+	domain string
+	source documentSource
+}
+
+func newS3CostPlugin(cfg *Config, domain string) (*S3CostPlugin, error) {
+	source, err := newDocumentSource(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &S3CostPlugin{config: cfg, domain: domain, source: source}, nil
+}
+
+func (p *S3CostPlugin) GetCustomCosts(req *pb.CustomCostRequest) []*pb.CustomCostResponse {
+	if req == nil || req.GetStart() == nil || req.GetEnd() == nil {
+		return []*pb.CustomCostResponse{errorResponse("request start and end timestamps are required")}
+	}
+	start := req.GetStart().AsTime().UTC()
+	end := req.GetEnd().AsTime().UTC()
+	if !end.After(start) {
+		return []*pb.CustomCostResponse{errorResponse("request end must be after start")}
+	}
+	resolution := time.Duration(0)
+	if req.GetResolution() != nil {
+		resolution = req.GetResolution().AsDuration()
+	}
+	windows, err := opencost.GetWindows(start, end, resolution)
+	if err != nil {
+		return []*pb.CustomCostResponse{errorResponse(fmt.Sprintf("invalid request window: %v", err))}
+	}
+	rows, err := p.loadRows(context.Background(), start, end)
+	if err != nil {
+		return []*pb.CustomCostResponse{errorResponse(err.Error())}
+	}
+
+	responses := make([]*pb.CustomCostResponse, 0, len(windows))
+	for _, window := range windows {
+		ws := window.Start().UTC()
+		we := window.End().UTC()
+		response := &pb.CustomCostResponse{
+			Metadata: map[string]string{
+				"plugin": p.domain,
+				"source": p.config.Source.Type,
+			},
+			CostSource: p.config.CostSource,
+			Domain:     p.domain,
+			Version:    pluginVersion,
+			Start:      timestamppb.New(ws),
+			End:        timestamppb.New(we),
+		}
+		if we.Sub(ws) < 24*time.Hour {
+			response.Metadata["granularity"] = "daily"
+			responses = append(responses, response)
+			continue
+		}
+		if err := p.fillWindow(response, rows, ws, we); err != nil {
+			response.Errors = []string{err.Error()}
+		}
+		responses = append(responses, response)
+	}
+	return responses
+}
+
+func (p *S3CostPlugin) loadRows(ctx context.Context, start, end time.Time) ([]costRow, error) {
+	documents, err := p.source.Documents(ctx, start, end)
+	if err != nil {
+		return nil, err
+	}
+	all := make([]costRow, 0)
+	for _, doc := range documents {
+		rows, err := parseRows(doc, p.config)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if !p.matchesFilters(row) {
+				continue
+			}
+			if row.Currency == "" {
+				row.Currency = p.config.Currency
+			}
+			all = append(all, row)
+		}
+	}
+	return all, nil
+}
+
+func (p *S3CostPlugin) matchesFilters(row costRow) bool {
+	f := p.config.Filters
+	if len(f.AccountIDs) > 0 && !stringInSlice(row.AccountID, f.AccountIDs) {
+		return false
+	}
+	if len(f.CloudIDs) > 0 && !stringInSlice(row.CloudID, f.CloudIDs) {
+		return false
+	}
+	if len(f.FolderIDs) > 0 && !stringInSlice(row.FolderID, f.FolderIDs) {
+		return false
+	}
+	if len(f.ServiceIDs) > 0 && !stringInSlice(row.ServiceID, f.ServiceIDs) {
+		return false
+	}
+	return true
+}
+
+type aggregateKey struct {
+	serviceID      string
+	serviceName    string
+	accountID      string
+	cloudID        string
+	folderID       string
+	resourceID     string
+	resourceName   string
+	resourceType   string
+	skuID          string
+	skuName        string
+	description    string
+	chargeCategory string
+	zone           string
+	usageUnit      string
+}
+
+type aggregateValue struct {
+	listCost      float64
+	billedCost    float64
+	usageQuantity float64
+	currency      string
+}
+
+func (p *S3CostPlugin) fillWindow(response *pb.CustomCostResponse, rows []costRow, start, end time.Time) error {
+	aggregates := make(map[aggregateKey]*aggregateValue)
+	currencies := make(map[string]struct{})
+	for _, row := range rows {
+		rowDate := row.Date.UTC()
+		if rowDate.Before(start) || !rowDate.Before(end) {
+			continue
+		}
+		key := aggregateKey{
+			serviceID:      row.ServiceID,
+			serviceName:    row.ServiceName,
+			accountID:      row.AccountID,
+			cloudID:        row.CloudID,
+			folderID:       row.FolderID,
+			resourceID:     row.ResourceID,
+			resourceName:   row.ResourceName,
+			resourceType:   row.ResourceType,
+			skuID:          row.SKUID,
+			skuName:        row.SKUName,
+			description:    row.Description,
+			chargeCategory: row.ChargeCategory,
+			zone:           row.Zone,
+			usageUnit:      row.UsageUnit,
+		}
+		agg := aggregates[key]
+		if agg == nil {
+			agg = &aggregateValue{}
+			aggregates[key] = agg
+		}
+		agg.listCost += row.ListCost
+		agg.billedCost += row.BilledCost
+		agg.usageQuantity += row.UsageQuantity
+		if row.Currency != "" {
+			agg.currency = row.Currency
+			currencies[row.Currency] = struct{}{}
+		}
+	}
+	if len(currencies) > 1 && p.config.Currency == "" {
+		return fmt.Errorf("document contains multiple currencies: %s", strings.Join(sortedKeys(currencies), ", "))
+	}
+	currency := p.config.Currency
+	if currency == "" {
+		if len(currencies) == 1 {
+			for code := range currencies {
+				currency = code
+			}
+		} else {
+			currency = "USD"
+		}
+	}
+	response.Currency = currency
+	response.Metadata["granularity"] = "daily"
+	if len(aggregates) == 0 {
+		return nil
+	}
+
+	keys := make([]aggregateKey, 0, len(aggregates))
+	for key := range aggregates {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		return keyString(keys[i]) < keyString(keys[j])
+	})
+	for _, key := range keys {
+		agg := aggregates[key]
+		if agg.listCost == 0 && agg.billedCost == 0 {
+			continue
+		}
+		name := key.serviceName
+		if name == "" {
+			name = key.serviceID
+		}
+		id := stableID(p.domain, keyString(key), start, end)
+		labels := map[string]string{
+			"service_id":   key.serviceID,
+			"service_name": key.serviceName,
+		}
+		if key.accountID != "" {
+			labels["account_id"] = key.accountID
+		}
+		if key.cloudID != "" {
+			labels["cloud_id"] = key.cloudID
+		}
+		if key.folderID != "" {
+			labels["folder_id"] = key.folderID
+		}
+		if key.resourceID != "" {
+			labels["resource_id"] = key.resourceID
+		}
+		if key.skuID != "" {
+			labels["sku_id"] = key.skuID
+		}
+		if key.skuName != "" {
+			labels["sku_name"] = key.skuName
+		}
+		response.Costs = append(response.Costs, &pb.CustomCost{
+			Metadata: map[string]string{
+				"service_id":   key.serviceID,
+				"service_name": key.serviceName,
+				"account_id":   key.accountID,
+				"cloud_id":     key.cloudID,
+				"folder_id":    key.folderID,
+			},
+			Zone:           key.zone,
+			AccountName:    p.config.AccountName,
+			ChargeCategory: key.chargeCategory,
+			Description:    key.description,
+			ResourceName:   firstNonEmpty(key.resourceName, name),
+			ResourceType:   firstNonEmpty(key.resourceType, "service"),
+			Id:             id,
+			ProviderId:     firstNonEmpty(key.resourceID, key.serviceID, key.serviceName),
+			BilledCost:     float32(agg.billedCost),
+			ListCost:       float32(agg.listCost),
+			UsageQuantity:  float32(agg.usageQuantity),
+			UsageUnit:      key.usageUnit,
+			Labels:         labels,
+		})
+	}
+	return nil
+}
+
+func keyString(key aggregateKey) string {
+	return strings.Join([]string{
+		key.serviceID,
+		key.serviceName,
+		key.accountID,
+		key.cloudID,
+		key.folderID,
+		key.resourceID,
+		key.resourceName,
+		key.resourceType,
+		key.skuID,
+		key.skuName,
+		key.description,
+		key.chargeCategory,
+		key.zone,
+		key.usageUnit,
+	}, "\x00")
+}
+
+func stableID(domain, key string, start, end time.Time) string {
+	sum := sha256.Sum256([]byte(key))
+	return fmt.Sprintf("%s/%s/%s/%s", domain, start.UTC().Format("2006-01-02"), end.UTC().Format("2006-01-02"), hex.EncodeToString(sum[:8]))
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func sortedKeys(m map[string]struct{}) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func errorResponse(message string) *pb.CustomCostResponse {
+	return &pb.CustomCostResponse{Errors: []string{message}}
+}

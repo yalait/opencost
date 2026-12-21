@@ -19,6 +19,8 @@ LABEL org.opencontainers.image.revision=$revision
 # The prebuilt binary path. This Dockerfile assumes the binary will be built
 # outside of Docker.
 ARG binarypath
+ARG pluginpath
+ARG pluginarch=amd64
 
 COPY --chmod=400 ./THIRD_PARTY_LICENSES.txt /THIRD_PARTY_LICENSES.txt
 COPY --chown=1001:1001 --chmod=500 ./configs/default.json /models/default.json
@@ -31,6 +33,7 @@ COPY --chown=1001:1001 --chmod=500 ./configs/otc.json /models/otc.json
 COPY --chown=1001:1001 --chmod=500 ./configs/stackit.json /models/stackit.json
 
 COPY --chown=1001:1001 ${binarypath} /go/bin/app
+COPY --chown=1001:1001 --chmod=755 ${pluginpath} /opt/opencost/plugin-custom/bin/s3cost.ocplugin.linux.${pluginarch}
 
 USER 1001
 ENTRYPOINT ["/go/bin/app"]

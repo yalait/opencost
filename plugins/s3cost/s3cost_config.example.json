@@ -1,0 +1,43 @@
+{
+  "cost_source": "cloud-billing",
+  "account_name": "default",
+  "currency": "USD",
+  "timezone": "UTC",
+  "request_timeout": "5m",
+  "date_layouts": ["2006-01-02", "20060102"],
+  "source": {
+    "type": "s3",
+    "format": "auto",
+    "s3": {
+      "bucket": "billing-reports",
+      "prefix": "reports/",
+      "object_pattern": "reports/{date}.csv",
+      "endpoint": "https://s3.example.com",
+      "region": "us-east-1",
+      "path_style": true,
+      "date_layout": "20060102",
+      "delimiter": ","
+    }
+  },
+  "fields": {
+    "date": "date",
+    "service_id": "service_id",
+    "service_name": "service_name",
+    "list_cost": "cost",
+    "billed_cost": "",
+    "credit": "credit",
+    "currency": "currency",
+    "account_id": "account_id",
+    "cloud_id": "cloud_id",
+    "folder_id": "folder_id",
+    "resource_id": "resource_id",
+    "sku_id": "sku_id",
+    "sku_name": "sku_name"
+  },
+  "filters": {
+    "account_ids": [],
+    "cloud_ids": [],
+    "folder_ids": [],
+    "service_ids": []
+  }
+}

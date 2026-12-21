@@ -86,6 +86,14 @@ build-binary VERSION=version:
            -X github.com/opencost/opencost/core/pkg/version.GitCommit={{commit}}" \
         -o ./costmodel-arm64
 
+    cd ./plugins/s3cost && \
+        {{commonenv}} GOOS=linux GOARCH=amd64 go build \
+        -o ./s3cost.ocplugin.linux.amd64 .
+
+    cd ./plugins/s3cost && \
+        {{commonenv}} GOOS=linux GOARCH=arm64 go build \
+        -o ./s3cost.ocplugin.linux.arm64 .
+
 # Build and push a multi-arch image using Docker
 build IMAGE_TAG RELEASE_VERSION: (build-binary RELEASE_VERSION)
     docker buildx build \
@@ -93,6 +101,8 @@ build IMAGE_TAG RELEASE_VERSION: (build-binary RELEASE_VERSION)
         --platform "linux/amd64" \
         -f 'Dockerfile.cross' \
         --build-arg binarypath=./cmd/costmodel/costmodel-amd64 \
+        --build-arg pluginpath=./plugins/s3cost/s3cost.ocplugin.linux.amd64 \
+        --build-arg pluginarch=amd64 \
         --build-arg version={{RELEASE_VERSION}} \
         --build-arg commit={{commit}} \
         --build-arg revision={{revision}} \
@@ -106,6 +116,8 @@ build IMAGE_TAG RELEASE_VERSION: (build-binary RELEASE_VERSION)
         --platform "linux/arm64" \
         -f 'Dockerfile.cross' \
         --build-arg binarypath=./cmd/costmodel/costmodel-arm64 \
+        --build-arg pluginpath=./plugins/s3cost/s3cost.ocplugin.linux.arm64 \
+        --build-arg pluginarch=arm64 \
         --build-arg version={{RELEASE_VERSION}} \
         --build-arg commit={{commit}} \
         --build-arg revision={{revision}} \
@@ -126,6 +138,8 @@ build-podman IMAGE_TAG RELEASE_VERSION: (build-binary RELEASE_VERSION)
         --platform "linux/amd64" \
         -f 'Dockerfile.cross' \
         --build-arg binarypath=./cmd/costmodel/costmodel-amd64 \
+        --build-arg pluginpath=./plugins/s3cost/s3cost.ocplugin.linux.amd64 \
+        --build-arg pluginarch=amd64 \
         --build-arg version={{RELEASE_VERSION}} \
         --build-arg commit={{commit}} \
         --build-arg revision={{revision}} \
@@ -138,6 +152,8 @@ build-podman IMAGE_TAG RELEASE_VERSION: (build-binary RELEASE_VERSION)
         --platform "linux/arm64" \
         -f 'Dockerfile.cross' \
         --build-arg binarypath=./cmd/costmodel/costmodel-arm64 \
+        --build-arg pluginpath=./plugins/s3cost/s3cost.ocplugin.linux.arm64 \
+        --build-arg pluginarch=arm64 \
         --build-arg version={{RELEASE_VERSION}} \
         --build-arg commit={{commit}} \
         --build-arg revision={{revision}} \
