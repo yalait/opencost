@@ -153,6 +153,48 @@ func TestPluginRejectsConflictingCurrency(t *testing.T) {
 	}
 }
 
+func TestPluginUnalignedEndReturnsFullDayPrefix(t *testing.T) {
+	dir := t.TempDir()
+	csvPath := filepath.Join(dir, "report.csv")
+	csv := "date,service_id,cost\n2026-12-20,svc-day-1,10\n2026-12-21,svc-day-2,99\n"
+	if err := os.WriteFile(csvPath, []byte(csv), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "daily_config.json")
+	config := `{"source":{"type":"file","file":{"path":"` + csvPath + `"}}}`
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, domain, err := loadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugin, err := newS3CostPlugin(cfg, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 21, 16, 55, 0, 0, time.UTC)
+	responses := plugin.GetCustomCosts(&pb.CustomCostRequest{
+		Start:      timestamppb.New(start),
+		End:        timestamppb.New(end),
+		Resolution: durationpb.New(24 * time.Hour),
+	})
+	if len(responses) != 1 {
+		t.Fatalf("responses = %d, want 1: %+v", len(responses), responses)
+	}
+	resp := responses[0]
+	if len(resp.Errors) != 0 {
+		t.Fatalf("errors = %v", resp.Errors)
+	}
+	if resp.Start.AsTime().UTC() != start || resp.End.AsTime().UTC() != start.Add(24*time.Hour) {
+		t.Errorf("window = %s - %s, want one full day", resp.Start.AsTime(), resp.End.AsTime())
+	}
+	if len(resp.Costs) != 1 || resp.Costs[0].Labels["service_id"] != "svc-day-1" || resp.Costs[0].ListCost != 10 {
+		t.Fatalf("costs = %+v, want full day 2026-12-20 cost", resp.Costs)
+	}
+}
+
 func TestPluginBadRequestReturnsError(t *testing.T) {
 	cfg := &Config{
 		CostSource:             "cloud",

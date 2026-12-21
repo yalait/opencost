@@ -46,12 +46,12 @@ func (p *S3CostPlugin) GetCustomCosts(req *pb.CustomCostRequest) []*pb.CustomCos
 	if resolution < time.Minute || resolution%time.Minute != 0 {
 		return []*pb.CustomCostResponse{errorResponse("resolution must be a positive multiple of one minute")}
 	}
-	if end.Sub(start)%resolution != 0 {
-		return []*pb.CustomCostResponse{errorResponse("request range must be divisible by resolution")}
-	}
-	windows, err := opencost.GetWindows(start, end, resolution)
-	if err != nil {
-		return []*pb.CustomCostResponse{errorResponse("invalid request window")}
+	windows := fullWindows(start, end, resolution)
+	if len(windows) == 0 {
+		response := p.newResponse(start, end)
+		response.Metadata["granularity"] = "daily"
+		response.Metadata["note"] = "no complete resolution windows in request range"
+		return []*pb.CustomCostResponse{response}
 	}
 	if resolution < 24*time.Hour {
 		responses := make([]*pb.CustomCostResponse, 0, len(windows))
@@ -77,6 +77,23 @@ func (p *S3CostPlugin) GetCustomCosts(req *pb.CustomCostRequest) []*pb.CustomCos
 		responses = append(responses, response)
 	}
 	return responses
+}
+
+func fullWindows(start, end time.Time, resolution time.Duration) []opencost.Window {
+	start = start.UTC()
+	end = end.UTC()
+	alignedStart := opencost.RoundBack(start, resolution)
+	if alignedStart.Before(start) {
+		alignedStart = alignedStart.Add(resolution)
+	}
+	alignedEnd := opencost.RoundBack(end, resolution)
+	windows := make([]opencost.Window, 0)
+	for current := alignedStart; !current.Add(resolution).After(alignedEnd); current = current.Add(resolution) {
+		ws := current
+		we := current.Add(resolution)
+		windows = append(windows, opencost.NewWindow(&ws, &we))
+	}
+	return windows
 }
 
 func (p *S3CostPlugin) newResponse(start, end time.Time) *pb.CustomCostResponse {
