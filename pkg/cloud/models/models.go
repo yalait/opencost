@@ -13,9 +13,7 @@ import (
 	"github.com/opencost/opencost/pkg/config"
 )
 
-var (
-	sanitizePolicy = bluemonday.UGCPolicy()
-)
+var sanitizePolicy = bluemonday.UGCPolicy()
 
 const (
 	AuthSecretPath                 = "/var/secrets/service-key.json"
@@ -185,6 +183,10 @@ type CustomPricing struct {
 	ClusterName                  string `json:"clusterName"`
 	ClusterAccountID             string `json:"clusterAccount,omitempty"`
 	DefaultLBPrice               string `json:"defaultLBPrice"`
+	// NodePricing is an optional JSON object keyed by Kubernetes instance-type,
+	// for example {"gpu-standard-v4":{"CPU":"1.15","RAM":"0.30","GPU":"1016.9"}}.
+	// Empty fields inherit the corresponding default custom pricing rates.
+	NodePricing string `json:"nodePricing,omitempty"`
 }
 
 func sanitizeFloatString(number string, allowNaN bool) (string, error) {

@@ -91,7 +91,6 @@ func (*CustomProvider) GetManagementPlatform() (string, error) {
 }
 
 func (*CustomProvider) ApplyReservedInstancePricing(nodes map[string]*models.Node) {
-
 }
 
 func (cp *CustomProvider) UpdateConfigFromConfigMap(a map[string]string) (*models.CustomPricing, error) {
@@ -123,7 +122,6 @@ func (cp *CustomProvider) UpdateConfig(r io.Reader, updateType string) (*models.
 
 		return nil
 	})
-
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +174,10 @@ func (*CustomProvider) GetOrphanedResources() ([]models.OrphanedResource, error)
 func (cp *CustomProvider) RefreshCustomPricing() error {
 	cp.DownloadPricingDataLock.Lock()
 	defer cp.DownloadPricingDataLock.Unlock()
+	return cp.refreshCustomPricingLocked()
+}
+
+func (cp *CustomProvider) refreshCustomPricingLocked() error {
 	p, err := cp.Config.GetCustomPricingData()
 	if err != nil {
 		return err
@@ -184,12 +186,35 @@ func (cp *CustomProvider) RefreshCustomPricing() error {
 	cp.SpotLabelValue = p.SpotLabelValue
 	cp.GPULabel = p.GpuLabel
 	cp.GPULabelValue = p.GpuLabelValue
-	if cp.Pricing == nil {
-		cp.Pricing = make(map[string]*NodePrice)
+	pricing := make(map[string]*NodePrice)
+	defaultPrice := &NodePrice{CPU: p.CPU, RAM: p.RAM}
+	pricing["default"] = defaultPrice
+	pricing["default,spot"] = &NodePrice{CPU: p.SpotCPU, RAM: p.SpotRAM}
+	pricing["default,gpu"] = &NodePrice{CPU: p.CPU, RAM: p.RAM, GPU: p.GPU}
+
+	if p.NodePricing != "" {
+		var overrides map[string]NodePrice
+		if err := json.Unmarshal([]byte(p.NodePricing), &overrides); err != nil {
+			log.Warnf("CustomProvider: ignoring invalid nodePricing JSON: %s", err)
+		} else {
+			for instanceType, price := range overrides {
+				merged := *defaultPrice
+				if price.CPU != "" {
+					merged.CPU = price.CPU
+				}
+				if price.RAM != "" {
+					merged.RAM = price.RAM
+				}
+				if price.GPU != "" {
+					merged.GPU = price.GPU
+				} else {
+					merged.GPU = p.GPU
+				}
+				pricing[instanceType] = &merged
+			}
+		}
 	}
-	cp.Pricing["default"] = &NodePrice{CPU: p.CPU, RAM: p.RAM}
-	cp.Pricing["default,spot"] = &NodePrice{CPU: p.SpotCPU, RAM: p.SpotRAM}
-	cp.Pricing["default,gpu"] = &NodePrice{CPU: p.CPU, RAM: p.RAM, GPU: p.GPU}
+	cp.Pricing = pricing
 	return nil
 }
 
@@ -208,13 +233,7 @@ func (cp *CustomProvider) NodePricing(key models.Key) (*models.Node, models.Pric
 
 	k := key.Features()
 	var gpuCount string
-	if _, ok := cp.Pricing[k]; !ok {
-		// Default is saying that there is no pricing info for the cluster and we should fall back to the default values.
-		// An interesting case is if the default values weren't loaded.
-		k = "default"
-	}
 	if key.GPUType() != "" {
-		k += ",gpu" // TODO: support multiple custom gpu types.
 		if key.GPUCount() > 0 {
 			gpuCount = strconv.Itoa(key.GPUCount())
 		} else {
@@ -222,9 +241,28 @@ func (cp *CustomProvider) NodePricing(key models.Key) (*models.Node, models.Pric
 		}
 	}
 
-	var cpuCost, ramCost, gpuCost string
-	if pricing, ok := cp.Pricing[k]; !ok {
+	// Try instance-specific pricing first (with and without GPU suffix),
+	// then the legacy default pricing keys.
+	keys := []string{k + ",gpu", k, "default,gpu", "default"}
+	if key.GPUType() == "" {
+		keys = []string{k, "default"}
+	}
+	var pricing *NodePrice
+	for _, candidate := range keys {
+		if candidate != "" {
+			if p, ok := cp.Pricing[candidate]; ok {
+				pricing = p
+				k = candidate
+				break
+			}
+		}
+	}
+	if pricing == nil {
 		log.Warnf("No pricing found for key=%s, setting values to 0", k)
+	}
+
+	var cpuCost, ramCost, gpuCost string
+	if pricing == nil {
 		cpuCost = "0.0"
 		ramCost = "0.0"
 		gpuCost = "0.0"
@@ -246,32 +284,7 @@ func (cp *CustomProvider) DownloadPricingData() error {
 	cp.DownloadPricingDataLock.Lock()
 	defer cp.DownloadPricingDataLock.Unlock()
 
-	if cp.Pricing == nil {
-		m := make(map[string]*NodePrice)
-		cp.Pricing = m
-	}
-	p, err := cp.Config.GetCustomPricingData()
-	if err != nil {
-		return err
-	}
-	cp.SpotLabel = p.SpotLabel
-	cp.SpotLabelValue = p.SpotLabelValue
-	cp.GPULabel = p.GpuLabel
-	cp.GPULabelValue = p.GpuLabelValue
-	cp.Pricing["default"] = &NodePrice{
-		CPU: p.CPU,
-		RAM: p.RAM,
-	}
-	cp.Pricing["default,spot"] = &NodePrice{
-		CPU: p.SpotCPU,
-		RAM: p.SpotRAM,
-	}
-	cp.Pricing["default,gpu"] = &NodePrice{
-		CPU: p.CPU,
-		RAM: p.RAM,
-		GPU: p.GPU,
-	}
-	return nil
+	return cp.refreshCustomPricingLocked()
 }
 
 func (cp *CustomProvider) GetKey(labels map[string]string, n *clustercache.Node) models.Key {
@@ -464,10 +477,24 @@ func (cpk *customProviderKey) ID() string {
 }
 
 func (cpk *customProviderKey) Features() string {
-	if cpk.Labels[cpk.SpotLabel] != "" && cpk.Labels[cpk.SpotLabel] == cpk.SpotLabelValue {
+	instanceType := ""
+	if cpk.Labels != nil {
+		instanceType = cpk.Labels["node.kubernetes.io/instance-type"]
+		if instanceType == "" {
+			instanceType = cpk.Labels["beta.kubernetes.io/instance-type"]
+		}
+	}
+	spot := cpk.SpotLabel != "" && cpk.Labels[cpk.SpotLabel] != "" && cpk.Labels[cpk.SpotLabel] == cpk.SpotLabelValue
+	if instanceType != "" {
+		if spot {
+			return instanceType + ",spot"
+		}
+		return instanceType
+	}
+	if spot {
 		return "default,spot"
 	}
-	return "default" // TODO: multiple custom pricing support.
+	return "default"
 }
 
 func (cp *CustomProvider) ServiceAccountStatus() *models.ServiceAccountStatus {
