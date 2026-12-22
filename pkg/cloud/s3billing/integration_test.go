@@ -86,3 +86,41 @@ func TestCloudCostIntegrationLoadsDailyCosts(t *testing.T) {
 		t.Fatal("expected invalid range error")
 	}
 }
+
+func TestCostConfigurationValidateDoesNotMutateConfig(t *testing.T) {
+	t.Setenv("S3_ACCESS_KEY", "env-access")
+	t.Setenv("S3_SECRET_KEY", "env-secret")
+	build := func() *CostConfiguration {
+		return &CostConfiguration{
+			Config: Config{
+				Source: SourceConfig{
+					Type: "s3",
+					S3: &S3Config{
+						Bucket:        "reports",
+						Prefix:        "daily/",
+						ObjectPattern: "{date}.csv",
+					},
+				},
+			},
+			ProviderName:   "Yandex",
+			IntegrationKey: "yandex-billing",
+		}
+	}
+	cfg := build()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Source.S3.AccessKey != "" || cfg.Source.S3.SecretKey != "" {
+		t.Fatal("Validate mutated the source configuration with env credentials")
+	}
+	normalized, err := cfg.normalizedCopy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if normalized.Source.S3.AccessKey != "env-access" || normalized.Source.S3.SecretKey != "env-secret" {
+		t.Fatal("normalized copy did not load env credentials")
+	}
+	if !cfg.Equals(build()) {
+		t.Fatal("Equals returned false for identical raw configs after Validate")
+	}
+}

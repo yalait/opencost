@@ -20,15 +20,34 @@ type CostConfiguration struct {
 }
 
 func (c *CostConfiguration) Validate() error {
-	c.ProviderName = strings.TrimSpace(c.ProviderName)
-	if c.ProviderName == "" {
-		c.ProviderName = "Yandex"
+	if c == nil {
+		return fmt.Errorf("s3billing: nil configuration")
 	}
-	domain := strings.ToLower(strings.ReplaceAll(c.ProviderName, " ", "-"))
+	_, err := c.normalizedCopy()
+	return err
+}
+
+func (c *CostConfiguration) normalizedCopy() (*Config, error) {
+	raw, err := json.Marshal(c.Config)
+	if err != nil {
+		return nil, fmt.Errorf("s3billing: marshal config: %w", err)
+	}
+	normalized := &Config{}
+	if err := json.Unmarshal(raw, normalized); err != nil {
+		return nil, fmt.Errorf("s3billing: copy config: %w", err)
+	}
+	provider := strings.TrimSpace(c.ProviderName)
+	if provider == "" {
+		provider = "Yandex"
+	}
+	domain := strings.ToLower(strings.ReplaceAll(provider, " ", "-"))
 	if domain == "" {
 		domain = "s3billing"
 	}
-	return c.Config.normalize(domain)
+	if err := normalized.normalize(domain); err != nil {
+		return nil, err
+	}
+	return normalized, nil
 }
 
 func (c *CostConfiguration) Key() string {
@@ -117,11 +136,12 @@ func (ci *CloudCostIntegration) GetCloudCost(start, end time.Time) (*opencost.Cl
 	if !end.After(start) {
 		return nil, fmt.Errorf("s3billing: end must be after start")
 	}
-	if err := ci.Configuration.Validate(); err != nil {
+	cfg, err := ci.Configuration.normalizedCopy()
+	if err != nil {
 		ci.ConnectionStatus = cloud.FailedConnection
 		return nil, fmt.Errorf("s3billing: invalid configuration: %w", err)
 	}
-	source, err := newDocumentSource(&ci.Configuration.Config)
+	source, err := newDocumentSource(cfg)
 	if err != nil {
 		ci.ConnectionStatus = cloud.FailedConnection
 		return nil, fmt.Errorf("s3billing: create source: %w", err)
@@ -132,12 +152,12 @@ func (ci *CloudCostIntegration) GetCloudCost(start, end time.Time) (*opencost.Cl
 	}
 	provider := ci.Configuration.Provider()
 	err = source.EachDocument(context.Background(), start, end, func(doc sourceDocument) error {
-		rows, err := parseRows(doc, &ci.Configuration.Config)
+		rows, err := parseRows(doc, cfg)
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
-			if !matchesCloudCostFilters(&ci.Configuration.Config, row) {
+			if !matchesCloudCostFilters(cfg, row) {
 				continue
 			}
 			rowDate := row.Date.UTC()
@@ -146,7 +166,7 @@ func (ci *CloudCostIntegration) GetCloudCost(start, end time.Time) (*opencost.Cl
 			}
 			dayStart := time.Date(rowDate.Year(), rowDate.Month(), rowDate.Day(), 0, 0, 0, 0, time.UTC)
 			dayEnd := dayStart.Add(24 * time.Hour)
-			ccsr.LoadCloudCost(cloudCostFromRow(provider, &ci.Configuration.Config, row, dayStart, dayEnd))
+			ccsr.LoadCloudCost(cloudCostFromRow(provider, cfg, row, dayStart, dayEnd))
 		}
 		return nil
 	})
