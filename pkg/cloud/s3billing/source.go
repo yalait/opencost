@@ -183,19 +183,53 @@ func (s *s3DocumentSource) getObject(ctx context.Context, key string) (io.ReadCl
 	if s3cfg.AccessKey != "" && s3cfg.SecretKey != "" {
 		signS3Request(req, s3cfg, time.Now().UTC())
 	}
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("get S3 object: request failed")
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		resp.Body.Close()
-		return nil, errObjectNotFound
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	var lastErr error
+	for attempt := range 3 {
+		resp, err := s.httpClient.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("get S3 object: request failed")
+			if attempt < 2 {
+				if err := sleepWithContext(ctx, time.Duration(attempt+1)*250*time.Millisecond); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			return nil, lastErr
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			return nil, errObjectNotFound
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return resp.Body, nil
+		}
+		if retryableS3Status(resp.StatusCode) && attempt < 2 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("get S3 object: status %s", resp.Status)
+			if err := sleepWithContext(ctx, time.Duration(attempt+1)*250*time.Millisecond); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		resp.Body.Close()
 		return nil, fmt.Errorf("get S3 object: status %s", resp.Status)
 	}
-	return resp.Body, nil
+	return nil, lastErr
+}
+
+func retryableS3Status(status int) bool {
+	return status == http.StatusTooManyRequests || status >= 500
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func signS3Request(req *http.Request, cfg *S3Config, now time.Time) {
