@@ -87,6 +87,45 @@ func TestCloudCostIntegrationLoadsDailyCosts(t *testing.T) {
 	}
 }
 
+func TestCloudCostRowUsesReadableNamesAndMappedNode(t *testing.T) {
+	cfg := &Config{AccountName: "Cloud Billing"}
+	start := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	row := costRow{
+		ServiceID:   "compute",
+		ServiceName: "Compute Cloud",
+		SKUID:       "sku-1",
+		SKUName:     "vCPU",
+		ListCost:    10,
+		BilledCost:  8,
+		AccountID:   "acc-1",
+		AccountName: "Example Billing",
+		CloudID:     "cloud-1",
+		CloudName:   "example-cloud",
+		FolderID:    "folder-1",
+		FolderName:  "production",
+		ResourceID:  "vm-1",
+	}
+	cc := cloudCostFromRow("Yandex", cfg, row, start, end, map[string]string{"vm-1": "node-1"})
+	if cc.Properties.AccountName != "Example Billing" {
+		t.Fatalf("expected readable account name, got %q", cc.Properties.AccountName)
+	}
+	if cc.Properties.InvoiceEntityName != "Example Billing" {
+		t.Fatalf("expected readable invoice entity name, got %q", cc.Properties.InvoiceEntityName)
+	}
+	wantLabels := map[string]string{
+		"cloud_name":    "example-cloud",
+		"folder_name":   "production",
+		"resource_id":   "vm-1",
+		"resource_name": "node-1",
+	}
+	for key, want := range wantLabels {
+		if got := cc.Properties.Labels[key]; got != want {
+			t.Fatalf("label %q: expected %q, got %q", key, want, got)
+		}
+	}
+}
+
 func TestCostConfigurationValidateDoesNotMutateConfig(t *testing.T) {
 	t.Setenv("S3_ACCESS_KEY", "env-access")
 	t.Setenv("S3_SECRET_KEY", "env-secret")

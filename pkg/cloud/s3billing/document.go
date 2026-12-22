@@ -414,8 +414,11 @@ type resolvedColumns struct {
 	credit         int
 	currency       int
 	accountID      int
+	accountName    int
 	cloudID        int
+	cloudName      int
 	folderID       int
+	folderName     int
 	resourceID     int
 	resourceName   int
 	resourceType   int
@@ -438,8 +441,11 @@ func resolveColumns(m columnMap, f FieldMapping) resolvedColumns {
 		credit:         m.lookup(f.Credit, "credit", "credits", "discount", "discounts"),
 		currency:       m.lookup(f.Currency, "currency", "currency_code"),
 		accountID:      m.lookup(f.AccountID, "account_id", "billing_account_id", "payer_account_id"),
+		accountName:    m.lookup(f.AccountName, "billing_account_name", "account_name", "payer_account_name"),
 		cloudID:        m.lookup(f.CloudID, "cloud_id", "provider_account_id"),
+		cloudName:      m.lookup(f.CloudName, "cloud_name", "provider_account_name"),
 		folderID:       m.lookup(f.FolderID, "folder_id", "project_id", "tenant_id"),
+		folderName:     m.lookup(f.FolderName, "folder_name", "project_name", "tenant_name"),
 		resourceID:     m.lookup(f.ResourceID, "resource_id", "resource"),
 		resourceName:   m.lookup(f.ResourceName, "resource_name", "resource"),
 		resourceType:   m.lookup(f.ResourceType, "resource_type", "resource_kind"),
@@ -468,8 +474,11 @@ type costRow struct {
 	BilledCost     float64
 	Currency       string
 	AccountID      string
+	AccountName    string
 	CloudID        string
+	CloudName      string
 	FolderID       string
+	FolderName     string
 	ResourceID     string
 	ResourceName   string
 	ResourceType   string
@@ -502,8 +511,11 @@ func parseRows(doc sourceDocument, cfg *Config) ([]costRow, error) {
 			ServiceName:    cellAt(raw, cols.serviceName),
 			Currency:       strings.ToUpper(cellAt(raw, cols.currency)),
 			AccountID:      cellAt(raw, cols.accountID),
+			AccountName:    cellAt(raw, cols.accountName),
 			CloudID:        cellAt(raw, cols.cloudID),
+			CloudName:      cellAt(raw, cols.cloudName),
 			FolderID:       cellAt(raw, cols.folderID),
+			FolderName:     cellAt(raw, cols.folderName),
 			ResourceID:     cellAt(raw, cols.resourceID),
 			ResourceName:   cellAt(raw, cols.resourceName),
 			ResourceType:   cellAt(raw, cols.resourceType),

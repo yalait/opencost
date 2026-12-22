@@ -68,8 +68,11 @@ type FieldMapping struct {
 	Credit         string `json:"credit,omitempty"`
 	Currency       string `json:"currency,omitempty"`
 	AccountID      string `json:"account_id,omitempty"`
+	AccountName    string `json:"account_name,omitempty"`
 	CloudID        string `json:"cloud_id,omitempty"`
+	CloudName      string `json:"cloud_name,omitempty"`
 	FolderID       string `json:"folder_id,omitempty"`
+	FolderName     string `json:"folder_name,omitempty"`
 	ResourceID     string `json:"resource_id,omitempty"`
 	ResourceName   string `json:"resource_name,omitempty"`
 	ResourceType   string `json:"resource_type,omitempty"`

@@ -151,6 +151,7 @@ func (ci *CloudCostIntegration) GetCloudCost(start, end time.Time) (*opencost.Cl
 		return nil, err
 	}
 	provider := ci.Configuration.Provider()
+	nodeNames := loadNodeResourceNames(context.Background())
 	aggregates := make(map[string]*opencost.CloudCost)
 	err = source.EachDocument(context.Background(), start, end, func(doc sourceDocument) error {
 		rows, err := parseRows(doc, cfg)
@@ -167,7 +168,7 @@ func (ci *CloudCostIntegration) GetCloudCost(start, end time.Time) (*opencost.Cl
 			}
 			dayStart := time.Date(rowDate.Year(), rowDate.Month(), rowDate.Day(), 0, 0, 0, 0, time.UTC)
 			dayEnd := dayStart.Add(24 * time.Hour)
-			cc := cloudCostFromRow(provider, cfg, row, dayStart, dayEnd)
+			cc := cloudCostFromRow(provider, cfg, row, dayStart, dayEnd, nodeNames)
 			key := cloudCostAggregateKey(cc)
 			if existing, ok := aggregates[key]; ok {
 				existing.ListCost.Cost += cc.ListCost.Cost
@@ -250,18 +251,27 @@ func matchesCloudCostFilters(cfg *Config, row costRow) bool {
 	return true
 }
 
-func cloudCostFromRow(provider string, cfg *Config, row costRow, start, end time.Time) *opencost.CloudCost {
+func cloudCostFromRow(provider string, cfg *Config, row costRow, start, end time.Time, nodeNames map[string]string) *opencost.CloudCost {
 	service := firstNonEmptyValue(row.ServiceName, row.ServiceID, row.Description, "Unallocated")
 	providerID := firstNonEmptyValue(row.SKUID, row.ServiceID, service)
 	accountID := firstNonEmptyValue(row.AccountID, row.CloudID)
+	accountName := firstNonEmptyValue(row.AccountName, cfg.AccountName)
 	labels := opencost.CloudCostLabels{
-		"service_id": row.ServiceID,
-		"cloud_id":   row.CloudID,
-		"folder_id":  row.FolderID,
-		"sku_id":     row.SKUID,
-		"sku_name":   row.SKUName,
+		"service_id":  row.ServiceID,
+		"cloud_id":    row.CloudID,
+		"cloud_name":  row.CloudName,
+		"folder_id":   row.FolderID,
+		"folder_name": row.FolderName,
+		"sku_id":      row.SKUID,
+		"sku_name":    row.SKUName,
 	}
-	for _, key := range []string{"service_id", "cloud_id", "folder_id", "sku_id", "sku_name"} {
+	if row.ResourceID != "" && nodeNames != nil {
+		if nodeName, ok := nodeNames[row.ResourceID]; ok {
+			labels["resource_id"] = row.ResourceID
+			labels["resource_name"] = nodeName
+		}
+	}
+	for _, key := range []string{"service_id", "cloud_id", "cloud_name", "folder_id", "folder_name", "sku_id", "sku_name", "resource_id", "resource_name"} {
 		if labels[key] == "" {
 			delete(labels, key)
 		}
@@ -270,9 +280,9 @@ func cloudCostFromRow(provider string, cfg *Config, row costRow, start, end time
 		ProviderID:        providerID,
 		Provider:          provider,
 		AccountID:         accountID,
-		AccountName:       cfg.AccountName,
+		AccountName:       accountName,
 		InvoiceEntityID:   accountID,
-		InvoiceEntityName: cfg.AccountName,
+		InvoiceEntityName: accountName,
 		RegionID:          row.Zone,
 		AvailabilityZone:  row.Zone,
 		Service:           service,
