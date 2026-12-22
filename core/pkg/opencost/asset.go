@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/filter"
 	"github.com/opencost/opencost/core/pkg/filter/ast"
 	"github.com/opencost/opencost/core/pkg/filter/matcher"
@@ -2412,7 +2413,7 @@ func (lb *LoadBalancer) add(that *LoadBalancer) {
 	lb.Adjustment += that.Adjustment
 
 	if lb.Ip != that.Ip {
-		//TODO: should we add to an array here or just ignore?
+		// TODO: should we add to an array here or just ignore?
 		log.DedupedWarningf(5, "LoadBalancer add: load balancer ip fields (%s and %s) do not match. ignoring...", lb.Ip, that.Ip)
 	}
 }
@@ -3261,7 +3262,7 @@ func DiffAsset(before, after *AssetSet, ratioCostChange float64) (map[string]Dif
 		if asset2, ok := after.Assets[assetKey1]; !ok {
 			d := Diff[Asset]{asset1, nil, DiffRemoved}
 			changedItems[assetKey1] = d
-		} else if math.Abs(asset1.TotalCost()-asset2.TotalCost()) > ratioCostChange*asset1.TotalCost() { //check if either value exceeds the other by more than pctCostChange
+		} else if math.Abs(asset1.TotalCost()-asset2.TotalCost()) > ratioCostChange*asset1.TotalCost() { // check if either value exceeds the other by more than pctCostChange
 			d := Diff[Asset]{asset1, asset2, DiffChanged}
 			changedItems[assetKey1] = d
 		}
@@ -3857,7 +3858,6 @@ func contains(slice []string, item string) bool {
 }
 
 func GetNodePoolName(provider string, labels map[string]string) string {
-
 	switch provider {
 	case AzureProvider:
 		return getPoolNameHelper(AKSNodepoolLabel, labels)
@@ -3866,14 +3866,19 @@ func GetNodePoolName(provider string, labels map[string]string) string {
 	case GCPProvider:
 		return getPoolNameHelper(GKENodePoolLabel, labels)
 	default:
+		if label := env.GetNodePoolLabel(); label != "" {
+			if poolName, found := promutil.LookupWithSanitizedFallback(labels, label); found {
+				return poolName
+			}
+			return ""
+		}
 		log.Warnf("node pool name not supported for this provider")
 		return ""
 	}
 }
 
 func getPoolNameHelper(label string, labels map[string]string) string {
-	sanitizedLabel := promutil.SanitizeLabelName(label)
-	if poolName, found := labels[sanitizedLabel]; found {
+	if poolName, found := promutil.LookupWithSanitizedFallback(labels, label); found {
 		return poolName
 	} else {
 		log.Warnf("unable to derive node pool name from node labels")

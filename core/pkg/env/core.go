@@ -15,6 +15,7 @@ const (
 	ClusterIDEnvVar       = "CLUSTER_ID"
 	NodeRegionLabelEnvVar = "NODE_REGION_LABEL"
 	NodeZoneLabelEnvVar   = "NODE_ZONE_LABEL"
+	NodePoolLabelEnvVar   = "NODE_POOL_LABEL"
 	AppNameEnvVar         = "APP_NAME"
 	ConfigPathEnvVar      = "CONFIG_PATH"
 
@@ -56,6 +57,10 @@ func GetAPIPortWithDefault(def int) int {
 // configurable identifier used for multi-cluster metric emission.
 func GetClusterID() string {
 	return Get(ClusterIDEnvVar, "")
+}
+
+func GetNodePoolLabel() string {
+	return Get(NodePoolLabelEnvVar, "")
 }
 
 // GetAppName returns the name of the application name running the values
