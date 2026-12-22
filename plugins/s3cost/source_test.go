@@ -9,6 +9,15 @@ import (
 	"time"
 )
 
+func collectDocuments(source documentSource, start, end time.Time) ([]sourceDocument, error) {
+	docs := make([]sourceDocument, 0)
+	err := source.EachDocument(context.Background(), start, end, func(doc sourceDocument) error {
+		docs = append(docs, doc)
+		return nil
+	})
+	return docs, err
+}
+
 func TestS3SourceDownloadsDailyObjectAndSignsRequest(t *testing.T) {
 	requests := make([]string, 0)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +60,7 @@ func TestS3SourceDownloadsDailyObjectAndSignsRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	day := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
-	docs, err := source.Documents(context.Background(), day, day.Add(24*time.Hour))
+	docs, err := collectDocuments(source, day, day.Add(24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +104,7 @@ func TestS3SourceDeduplicatesSameDailyKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	docs, err := source.Documents(context.Background(), start, start.Add(48*time.Hour))
+	docs, err := collectDocuments(source, start, start.Add(48*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +139,7 @@ func TestS3SourceSkipsMissingDailyObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	day := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
-	docs, err := source.Documents(context.Background(), day, day.Add(48*time.Hour))
+	docs, err := collectDocuments(source, day, day.Add(48*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}

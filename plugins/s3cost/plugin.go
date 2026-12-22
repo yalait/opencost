@@ -62,21 +62,87 @@ func (p *S3CostPlugin) GetCustomCosts(req *pb.CustomCostRequest) []*pb.CustomCos
 		}
 		return responses
 	}
-	rows, err := p.loadRows(context.Background(), start, end)
-	if err != nil {
-		return []*pb.CustomCostResponse{errorResponse(err.Error())}
-	}
 	responses := make([]*pb.CustomCostResponse, 0, len(windows))
+	states := make(map[int64]*windowState, len(windows))
 	for _, window := range windows {
 		ws := window.Start().UTC()
 		we := window.End().UTC()
 		response := p.newResponse(ws, we)
-		if err := p.fillWindow(response, rows, ws, we); err != nil {
-			response.Errors = []string{err.Error()}
-		}
 		responses = append(responses, response)
+		states[ws.Unix()] = &windowState{
+			start:      ws,
+			end:        we,
+			response:   response,
+			aggregates: make(map[aggregateKey]*aggregateValue),
+			currencies: make(map[string]struct{}),
+		}
+	}
+	err := p.source.EachDocument(context.Background(), start, end, func(doc sourceDocument) error {
+		rows, err := parseRows(doc, p.config)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if !p.matchesFilters(row) {
+				continue
+			}
+			rowDate := row.Date.UTC()
+			state := states[rowDate.Truncate(24*time.Hour).Unix()]
+			if state == nil || rowDate.Before(state.start) || !rowDate.Before(state.end) {
+				continue
+			}
+			state.add(row)
+		}
+		return nil
+	})
+	if err != nil {
+		return []*pb.CustomCostResponse{errorResponse(err.Error())}
+	}
+	for _, state := range states {
+		if err := p.finalizeWindow(state); err != nil {
+			state.response.Errors = []string{err.Error()}
+		}
 	}
 	return responses
+}
+
+type windowState struct {
+	start      time.Time
+	end        time.Time
+	response   *pb.CustomCostResponse
+	aggregates map[aggregateKey]*aggregateValue
+	currencies map[string]struct{}
+}
+
+func (s *windowState) add(row costRow) {
+	key := aggregateKey{
+		serviceID:      row.ServiceID,
+		serviceName:    row.ServiceName,
+		accountID:      row.AccountID,
+		cloudID:        row.CloudID,
+		folderID:       row.FolderID,
+		resourceID:     row.ResourceID,
+		resourceName:   row.ResourceName,
+		resourceType:   row.ResourceType,
+		skuID:          row.SKUID,
+		skuName:        row.SKUName,
+		description:    row.Description,
+		chargeCategory: row.ChargeCategory,
+		zone:           row.Zone,
+		usageUnit:      row.UsageUnit,
+	}
+	agg := s.aggregates[key]
+	if agg == nil {
+		agg = &aggregateValue{}
+		s.aggregates[key] = agg
+	}
+	agg.listCost += row.ListCost
+	agg.billedCost += row.BilledCost
+	agg.usageQuantity += row.UsageQuantity
+	if row.Currency != "" {
+		agg.currency = row.Currency
+		s.currencies[row.Currency] = struct{}{}
+	}
 }
 
 func fullWindows(start, end time.Time, resolution time.Duration) []opencost.Window {
@@ -108,27 +174,6 @@ func (p *S3CostPlugin) newResponse(start, end time.Time) *pb.CustomCostResponse 
 		Start:      timestamppb.New(start),
 		End:        timestamppb.New(end),
 	}
-}
-
-func (p *S3CostPlugin) loadRows(ctx context.Context, start, end time.Time) ([]costRow, error) {
-	documents, err := p.source.Documents(ctx, start, end)
-	if err != nil {
-		return nil, err
-	}
-	all := make([]costRow, 0)
-	for _, doc := range documents {
-		rows, err := parseRows(doc, p.config)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			if !p.matchesFilters(row) {
-				continue
-			}
-			all = append(all, row)
-		}
-	}
-	return all, nil
 }
 
 func (p *S3CostPlugin) matchesFilters(row costRow) bool {
@@ -172,43 +217,12 @@ type aggregateValue struct {
 	currency      string
 }
 
-func (p *S3CostPlugin) fillWindow(response *pb.CustomCostResponse, rows []costRow, start, end time.Time) error {
-	aggregates := make(map[aggregateKey]*aggregateValue)
-	currencies := make(map[string]struct{})
-	for _, row := range rows {
-		rowDate := row.Date.UTC()
-		if rowDate.Before(start) || !rowDate.Before(end) {
-			continue
-		}
-		key := aggregateKey{
-			serviceID:      row.ServiceID,
-			serviceName:    row.ServiceName,
-			accountID:      row.AccountID,
-			cloudID:        row.CloudID,
-			folderID:       row.FolderID,
-			resourceID:     row.ResourceID,
-			resourceName:   row.ResourceName,
-			resourceType:   row.ResourceType,
-			skuID:          row.SKUID,
-			skuName:        row.SKUName,
-			description:    row.Description,
-			chargeCategory: row.ChargeCategory,
-			zone:           row.Zone,
-			usageUnit:      row.UsageUnit,
-		}
-		agg := aggregates[key]
-		if agg == nil {
-			agg = &aggregateValue{}
-			aggregates[key] = agg
-		}
-		agg.listCost += row.ListCost
-		agg.billedCost += row.BilledCost
-		agg.usageQuantity += row.UsageQuantity
-		if row.Currency != "" {
-			agg.currency = row.Currency
-			currencies[row.Currency] = struct{}{}
-		}
-	}
+func (p *S3CostPlugin) finalizeWindow(state *windowState) error {
+	response := state.response
+	start := state.start
+	end := state.end
+	aggregates := state.aggregates
+	currencies := state.currencies
 	if p.config.Currency != "" {
 		for code := range currencies {
 			if code != p.config.Currency {

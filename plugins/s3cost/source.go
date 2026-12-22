@@ -13,14 +13,13 @@ import (
 	"os"
 	"path"
 	"strings"
-	"sync"
 	"time"
 )
 
 var errObjectNotFound = errors.New("object not found")
 
 type documentSource interface {
-	Documents(ctx context.Context, start, end time.Time) ([]sourceDocument, error)
+	EachDocument(ctx context.Context, start, end time.Time, fn func(sourceDocument) error) error
 }
 
 func newDocumentSource(cfg *Config) (documentSource, error) {
@@ -38,33 +37,35 @@ type fileDocumentSource struct {
 	cfg *Config
 }
 
-func (s *fileDocumentSource) Documents(_ context.Context, _, _ time.Time) ([]sourceDocument, error) {
+func (s *fileDocumentSource) EachDocument(_ context.Context, _, _ time.Time, fn func(sourceDocument) error) error {
 	p := s.cfg.Source.File.Path
 	f, err := os.Open(p)
 	if err != nil {
-		return nil, fmt.Errorf("read source file: %w", err)
+		return fmt.Errorf("read source file: %w", err)
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxDocumentBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read source file: %w", err)
+		return fmt.Errorf("read source file: %w", err)
 	}
 	if len(data) > maxDocumentBytes {
-		return nil, fmt.Errorf("source file exceeds size limit")
+		return fmt.Errorf("source file exceeds size limit")
 	}
-	return parseDocument(data, path.Base(p), s.cfg.Source.Format, s.cfg.Source.File.Delimiter, nil)
+	documents, err := parseDocument(data, path.Base(p), s.cfg.Source.Format, s.cfg.Source.File.Delimiter, nil)
+	if err != nil {
+		return err
+	}
+	for _, doc := range documents {
+		if err := fn(doc); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type s3DocumentSource struct {
 	cfg        *Config
 	httpClient *http.Client
-	cacheMu    sync.Mutex
-	cache      map[string]cachedDocument
-}
-
-type cachedDocument struct {
-	documents []sourceDocument
-	fetchedAt time.Time
 }
 
 func newS3DocumentSource(cfg *Config) (*s3DocumentSource, error) {
@@ -80,11 +81,10 @@ func newS3DocumentSource(cfg *Config) (*s3DocumentSource, error) {
 				return http.ErrUseLastResponse
 			},
 		},
-		cache: make(map[string]cachedDocument),
 	}, nil
 }
 
-func (s *s3DocumentSource) Documents(ctx context.Context, start, end time.Time) ([]sourceDocument, error) {
+func (s *s3DocumentSource) EachDocument(ctx context.Context, start, end time.Time, fn func(sourceDocument) error) error {
 	s3cfg := s.cfg.Source.S3
 	pattern := s3cfg.ObjectPattern
 	if strings.Contains(pattern, "{date}") {
@@ -92,7 +92,6 @@ func (s *s3DocumentSource) Documents(ctx context.Context, start, end time.Time) 
 		startLocal := start.In(loc)
 		endLocal := end.In(loc)
 		day := time.Date(startLocal.Year(), startLocal.Month(), startLocal.Day(), 0, 0, 0, 0, loc)
-		all := make([]sourceDocument, 0)
 		seenKeys := make(map[string]struct{})
 		for day.Before(endLocal) {
 			dayValue := day
@@ -108,15 +107,28 @@ func (s *s3DocumentSource) Documents(ctx context.Context, start, end time.Time) 
 					day = day.AddDate(0, 0, 1)
 					continue
 				}
-				return nil, err
+				return err
 			}
-			all = append(all, documents...)
+			for _, doc := range documents {
+				if err := fn(doc); err != nil {
+					return err
+				}
+			}
 			day = day.AddDate(0, 0, 1)
 		}
-		return all, nil
+		return nil
 	}
 	key := s.objectKey(pattern, s3cfg.DateLayout, start)
-	return s.fetch(ctx, key, nil)
+	documents, err := s.fetch(ctx, key, nil)
+	if err != nil {
+		return err
+	}
+	for _, doc := range documents {
+		if err := fn(doc); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *s3DocumentSource) objectKey(pattern, dateLayout string, day time.Time) string {
@@ -130,15 +142,6 @@ func (s *s3DocumentSource) objectKey(pattern, dateLayout string, day time.Time) 
 }
 
 func (s *s3DocumentSource) fetch(ctx context.Context, key string, fallbackDate *time.Time) ([]sourceDocument, error) {
-	now := time.Now().UTC()
-	s.cacheMu.Lock()
-	entry, ok := s.cache[key]
-	if ok && now.Sub(entry.fetchedAt) < 30*time.Minute {
-		s.cacheMu.Unlock()
-		return cloneDocuments(entry.documents), nil
-	}
-	s.cacheMu.Unlock()
-
 	body, err := s.getObject(ctx, key)
 	if err != nil {
 		return nil, err
@@ -151,50 +154,7 @@ func (s *s3DocumentSource) fetch(ctx context.Context, key string, fallbackDate *
 	if len(data) > maxDocumentBytes {
 		return nil, fmt.Errorf("S3 object exceeds size limit")
 	}
-	docs, err := parseDocument(data, key, s.cfg.Source.Format, s.cfg.Source.S3.Delimiter, fallbackDate)
-	if err != nil {
-		return nil, err
-	}
-	s.cacheMu.Lock()
-	s.evictLocked(now)
-	for len(s.cache) >= 128 {
-		var oldestKey string
-		var oldestTime time.Time
-		for cacheKey, entry := range s.cache {
-			if oldestKey == "" || entry.fetchedAt.Before(oldestTime) {
-				oldestKey = cacheKey
-				oldestTime = entry.fetchedAt
-			}
-		}
-		if oldestKey == "" {
-			break
-		}
-		delete(s.cache, oldestKey)
-	}
-	s.cache[key] = cachedDocument{documents: docs, fetchedAt: now}
-	s.cacheMu.Unlock()
-	return cloneDocuments(docs), nil
-}
-
-func (s *s3DocumentSource) evictLocked(now time.Time) {
-	for cacheKey, entry := range s.cache {
-		if now.Sub(entry.fetchedAt) >= 30*time.Minute {
-			delete(s.cache, cacheKey)
-		}
-	}
-}
-
-func cloneDocuments(input []sourceDocument) []sourceDocument {
-	out := make([]sourceDocument, len(input))
-	for i, doc := range input {
-		copied := doc
-		if doc.FallbackDate != nil {
-			day := *doc.FallbackDate
-			copied.FallbackDate = &day
-		}
-		out[i] = copied
-	}
-	return out
+	return parseDocument(data, key, s.cfg.Source.Format, s.cfg.Source.S3.Delimiter, fallbackDate)
 }
 
 func (s *s3DocumentSource) getObject(ctx context.Context, key string) (io.ReadCloser, error) {
