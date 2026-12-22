@@ -11,6 +11,7 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/gcp"
 	"github.com/opencost/opencost/pkg/cloud/ibm"
 	"github.com/opencost/opencost/pkg/cloud/oracle"
+	"github.com/opencost/opencost/pkg/cloud/s3billing"
 	"github.com/opencost/opencost/pkg/cloud/stackit"
 )
 
@@ -22,6 +23,7 @@ const (
 	UsageApiConfigType     = "usageapi"
 	STACKITCostConfigType  = "stackitcost"
 	IBMUsageConfigType     = "ibmusage"
+	S3BillingConfigType    = "s3billing"
 )
 
 func ConfigTypeFromConfig(config cloud.KeyedConfig) (string, error) {
@@ -40,6 +42,8 @@ func ConfigTypeFromConfig(config cloud.KeyedConfig) (string, error) {
 		return STACKITCostConfigType, nil
 	case *ibm.UsageConfiguration:
 		return IBMUsageConfigType, nil
+	case *s3billing.CostConfiguration:
+		return S3BillingConfigType, nil
 	}
 	return "", fmt.Errorf("failed to determine config type for config with key: %s, type %T", config.Key(), config)
 }
@@ -132,6 +136,8 @@ func (s *Status) UnmarshalJSON(b []byte) error {
 		config = &stackit.CostConfiguration{}
 	case IBMUsageConfigType:
 		config = &ibm.UsageConfiguration{}
+	case S3BillingConfigType:
+		config = &s3billing.CostConfiguration{}
 	default:
 		return fmt.Errorf("Status: UnmarshalJSON: config type '%s' is not recognized", configType)
 	}

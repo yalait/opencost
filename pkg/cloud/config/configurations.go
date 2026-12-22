@@ -12,6 +12,7 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/gcp"
 	"github.com/opencost/opencost/pkg/cloud/ibm"
 	"github.com/opencost/opencost/pkg/cloud/oracle"
+	"github.com/opencost/opencost/pkg/cloud/s3billing"
 	"github.com/opencost/opencost/pkg/cloud/stackit"
 )
 
@@ -65,13 +66,14 @@ func (mcc MultiCloudConfig) loadConfigurations(configs *Configurations) {
 
 // Configurations is a general use container for all configuration types
 type Configurations struct {
-	AWS     *AWSConfigs     `json:"aws,omitempty"`
-	GCP     *GCPConfigs     `json:"gcp,omitempty"`
-	Azure   *AzureConfigs   `json:"azure,omitempty"`
-	Alibaba *AlibabaConfigs `json:"alibaba,omitempty"`
-	OCI     *OCIConfigs     `json:"oci,omitempty"`
-	STACKIT *STACKITConfigs `json:"stackit,omitempty"`
-	IBM     *IBMConfigs     `json:"ibm,omitempty"`
+	AWS       *AWSConfigs       `json:"aws,omitempty"`
+	GCP       *GCPConfigs       `json:"gcp,omitempty"`
+	Azure     *AzureConfigs     `json:"azure,omitempty"`
+	Alibaba   *AlibabaConfigs   `json:"alibaba,omitempty"`
+	OCI       *OCIConfigs       `json:"oci,omitempty"`
+	STACKIT   *STACKITConfigs   `json:"stackit,omitempty"`
+	IBM       *IBMConfigs       `json:"ibm,omitempty"`
+	S3Billing *S3BillingConfigs `json:"s3billing,omitempty"`
 }
 
 // UnmarshalJSON custom json unmarshalling to maintain support for MultiCloudConfig format
@@ -133,6 +135,10 @@ func (c *Configurations) Equals(that *Configurations) bool {
 		return false
 	}
 
+	if !c.S3Billing.Equals(that.S3Billing) {
+		return false
+	}
+
 	return true
 }
 
@@ -178,6 +184,11 @@ func (c *Configurations) Insert(keyedConfig cloud.Config) error {
 			c.IBM = &IBMConfigs{}
 		}
 		c.IBM.UsageAPI = append(c.IBM.UsageAPI, keyedConfig.(*ibm.UsageConfiguration))
+	case *s3billing.CostConfiguration:
+		if c.S3Billing == nil {
+			c.S3Billing = &S3BillingConfigs{}
+		}
+		c.S3Billing.Integrations = append(c.S3Billing.Integrations, keyedConfig.(*s3billing.CostConfiguration))
 	default:
 		return fmt.Errorf("Configurations: Insert: failed to insert config of type: %T", keyedConfig)
 	}
@@ -232,8 +243,13 @@ func (c *Configurations) ToSlice() []cloud.KeyedConfig {
 		}
 	}
 
-	return keyedConfigs
+	if c.S3Billing != nil {
+		for _, integration := range c.S3Billing.Integrations {
+			keyedConfigs = append(keyedConfigs, integration)
+		}
+	}
 
+	return keyedConfigs
 }
 
 type AWSConfigs struct {
@@ -390,6 +406,28 @@ func (sc *STACKITConfigs) Equals(that *STACKITConfigs) bool {
 	for i, thisCost := range sc.CostAPI {
 		thatCost := that.CostAPI[i]
 		if !thisCost.Equals(thatCost) {
+			return false
+		}
+	}
+	return true
+}
+
+type S3BillingConfigs struct {
+	Integrations []*s3billing.CostConfiguration `json:"integrations,omitempty"`
+}
+
+func (sc *S3BillingConfigs) Equals(that *S3BillingConfigs) bool {
+	if sc == nil && that == nil {
+		return true
+	}
+	if sc == nil || that == nil {
+		return false
+	}
+	if len(sc.Integrations) != len(that.Integrations) {
+		return false
+	}
+	for i, thisIntegration := range sc.Integrations {
+		if !thisIntegration.Equals(that.Integrations[i]) {
 			return false
 		}
 	}

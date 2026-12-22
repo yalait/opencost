@@ -11,6 +11,7 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/gcp"
 	"github.com/opencost/opencost/pkg/cloud/ibm"
 	"github.com/opencost/opencost/pkg/cloud/oracle"
+	"github.com/opencost/opencost/pkg/cloud/s3billing"
 	"github.com/opencost/opencost/pkg/cloud/stackit"
 )
 
@@ -55,28 +56,32 @@ func GetIntegrationFromConfig(kc cloud.KeyedConfig) CloudCostIntegration {
 		return &azure.AzureStorageIntegration{
 			AzureStorageBillingParser: azure.AzureStorageBillingParser{
 				StorageConnection: azure.StorageConnection{
-					StorageConfiguration: *keyedConfig},
+					StorageConfiguration: *keyedConfig,
+				},
 			},
 		}
 	case *azure.StorageConnection:
 		return &azure.AzureStorageIntegration{
 			AzureStorageBillingParser: azure.AzureStorageBillingParser{
 				StorageConnection: azure.StorageConnection{
-					StorageConfiguration: keyedConfig.StorageConfiguration},
+					StorageConfiguration: keyedConfig.StorageConfiguration,
+				},
 			},
 		}
 	case *azure.AzureStorageBillingParser:
 		return &azure.AzureStorageIntegration{
 			AzureStorageBillingParser: azure.AzureStorageBillingParser{
 				StorageConnection: azure.StorageConnection{
-					StorageConfiguration: keyedConfig.StorageConfiguration},
+					StorageConfiguration: keyedConfig.StorageConfiguration,
+				},
 			},
 		}
 	case *azure.AzureStorageIntegration:
 		return &azure.AzureStorageIntegration{
 			AzureStorageBillingParser: azure.AzureStorageBillingParser{
 				StorageConnection: azure.StorageConnection{
-					StorageConfiguration: keyedConfig.StorageConfiguration},
+					StorageConfiguration: keyedConfig.StorageConfiguration,
+				},
 			},
 		}
 	// S3SelectIntegration
@@ -114,6 +119,10 @@ func GetIntegrationFromConfig(kc cloud.KeyedConfig) CloudCostIntegration {
 	case *ibm.UsageConfiguration:
 		return &ibm.UsageIntegration{
 			UsageConfiguration: *keyedConfig,
+		}
+	case *s3billing.CostConfiguration:
+		return &s3billing.CloudCostIntegration{
+			Configuration: keyedConfig,
 		}
 	default:
 		return nil
