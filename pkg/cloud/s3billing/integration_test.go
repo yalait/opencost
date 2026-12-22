@@ -124,6 +124,33 @@ func TestCloudCostRowUsesReadableNamesAndMappedNode(t *testing.T) {
 			t.Fatalf("label %q: expected %q, got %q", key, want, got)
 		}
 	}
+	if cc.Properties.ProviderID != "sku-1" {
+		t.Fatalf("expected default provider ID to stay sku-1, got %q", cc.Properties.ProviderID)
+	}
+}
+
+func TestCloudCostRowUsesResourceNameAsProviderIDWhenConfigured(t *testing.T) {
+	cfg := &Config{AccountName: "Cloud Billing", ResourceNameAsProviderID: true}
+	start := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	row := costRow{
+		ServiceID:   "compute",
+		ServiceName: "Compute Cloud",
+		SKUID:       "sku-1",
+		ResourceID:  "vm-1",
+	}
+	cc := cloudCostFromRow("Yandex", cfg, row, start, end, map[string]string{"vm-1": "node-1"})
+	if cc.Properties.ProviderID != "node-1" {
+		t.Fatalf("expected provider ID node-1, got %q", cc.Properties.ProviderID)
+	}
+	if cc.Properties.Labels["resource_name"] != "node-1" {
+		t.Fatalf("expected resource_name label node-1, got %q", cc.Properties.Labels["resource_name"])
+	}
+
+	unmapped := cloudCostFromRow("Yandex", cfg, row, start, end, map[string]string{})
+	if unmapped.Properties.ProviderID != "sku-1" {
+		t.Fatalf("expected unmapped resource to keep sku-1, got %q", unmapped.Properties.ProviderID)
+	}
 }
 
 func TestCostConfigurationValidateDoesNotMutateConfig(t *testing.T) {

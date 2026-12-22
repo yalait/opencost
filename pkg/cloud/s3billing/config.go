@@ -19,15 +19,19 @@ const (
 )
 
 type Config struct {
-	CostSource     string       `json:"cost_source,omitempty"`
-	AccountName    string       `json:"account_name,omitempty"`
-	Currency       string       `json:"currency,omitempty"`
-	Timezone       string       `json:"timezone,omitempty"`
-	RequestTimeout string       `json:"request_timeout,omitempty"`
-	DateLayouts    []string     `json:"date_layouts,omitempty"`
-	Source         SourceConfig `json:"source"`
-	Fields         FieldMapping `json:"fields,omitempty"`
-	Filters        Filters      `json:"filters,omitempty"`
+	CostSource     string   `json:"cost_source,omitempty"`
+	AccountName    string   `json:"account_name,omitempty"`
+	Currency       string   `json:"currency,omitempty"`
+	Timezone       string   `json:"timezone,omitempty"`
+	RequestTimeout string   `json:"request_timeout,omitempty"`
+	DateLayouts    []string `json:"date_layouts,omitempty"`
+	// ResourceNameAsProviderID uses the resolved Kubernetes resource name as
+	// CloudCost ProviderID, making individual VMs visible in the default
+	// Cloud Costs view instead of collapsing them by SKU.
+	ResourceNameAsProviderID bool         `json:"resource_name_as_provider_id,omitempty"`
+	Source                   SourceConfig `json:"source"`
+	Fields                   FieldMapping `json:"fields,omitempty"`
+	Filters                  Filters      `json:"filters,omitempty"`
 
 	TimezoneLocation       *time.Location `json:"-"`
 	RequestTimeoutDuration time.Duration  `json:"-"`

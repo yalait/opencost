@@ -253,7 +253,6 @@ func matchesCloudCostFilters(cfg *Config, row costRow) bool {
 
 func cloudCostFromRow(provider string, cfg *Config, row costRow, start, end time.Time, nodeNames map[string]string) *opencost.CloudCost {
 	service := firstNonEmptyValue(row.ServiceName, row.ServiceID, row.Description, "Unallocated")
-	providerID := firstNonEmptyValue(row.SKUID, row.ServiceID, service)
 	accountID := firstNonEmptyValue(row.AccountID, row.CloudID)
 	accountName := firstNonEmptyValue(row.AccountName, cfg.AccountName)
 	labels := opencost.CloudCostLabels{
@@ -265,11 +264,17 @@ func cloudCostFromRow(provider string, cfg *Config, row costRow, start, end time
 		"sku_id":      row.SKUID,
 		"sku_name":    row.SKUName,
 	}
+	resourceName := ""
 	if row.ResourceID != "" && nodeNames != nil {
 		if nodeName, ok := nodeNames[row.ResourceID]; ok {
+			resourceName = nodeName
 			labels["resource_id"] = row.ResourceID
 			labels["resource_name"] = nodeName
 		}
+	}
+	providerID := firstNonEmptyValue(row.SKUID, row.ServiceID, service)
+	if cfg.ResourceNameAsProviderID && resourceName != "" {
+		providerID = resourceName
 	}
 	for _, key := range []string{"service_id", "cloud_id", "cloud_name", "folder_id", "folder_name", "sku_id", "sku_name", "resource_id", "resource_name"} {
 		if labels[key] == "" {
