@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/pkg/cloud"
 )
@@ -231,7 +230,6 @@ func (ci *CloudCostIntegration) GetStatus() cloud.ConnectionStatus {
 }
 
 func (ci *CloudCostIntegration) RefreshStatus() cloud.ConnectionStatus {
-	log.Warn("s3billing: status refresh is not supported")
 	return ci.GetStatus()
 }
 

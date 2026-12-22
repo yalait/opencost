@@ -5,14 +5,17 @@ import (
 	"time"
 )
 
-const DefaultConfigPath = "/var/configs"
-const DefaultStorageFile = "federated-store.yaml"
+const (
+	DefaultConfigPath  = "/var/configs"
+	DefaultStorageFile = "federated-store.yaml"
+)
 
 const (
-	APIPortEnvVar    = "API_PORT"
-	ClusterIDEnvVar  = "CLUSTER_ID"
-	AppNameEnvVar    = "APP_NAME"
-	ConfigPathEnvVar = "CONFIG_PATH"
+	APIPortEnvVar            = "API_PORT"
+	ClusterIDEnvVar          = "CLUSTER_ID"
+	NodeRegionFromZoneEnvVar = "NODE_REGION_FROM_ZONE"
+	AppNameEnvVar            = "APP_NAME"
+	ConfigPathEnvVar         = "CONFIG_PATH"
 
 	PProfEnabledEnvVar = "PPROF_ENABLED"
 

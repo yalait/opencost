@@ -1,6 +1,9 @@
 package util
 
 import (
+	"strings"
+
+	"github.com/opencost/opencost/core/pkg/env"
 	v1 "k8s.io/api/core/v1"
 )
 
@@ -21,9 +24,14 @@ func GetRegion(labels map[string]string) (string, bool) {
 		return labels[v1.LabelTopologyRegion], true
 	} else if _, ok := labels[v1.LabelZoneRegion]; ok { // deprecated label
 		return labels[v1.LabelZoneRegion], true
-	} else {
-		return "", false
+	} else if env.GetBool(env.NodeRegionFromZoneEnvVar, false) {
+		if zone, ok := GetZone(labels); ok {
+			if idx := strings.LastIndex(zone, "-"); idx > 0 {
+				return zone[:idx], true
+			}
+		}
 	}
+	return "", false
 }
 
 func GetInstanceType(labels map[string]string) (string, bool) {
