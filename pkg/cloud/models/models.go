@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -212,6 +213,20 @@ func SetCustomPricingField(obj *CustomPricing, name string, value string) error 
 
 	if !structFieldValue.CanSet() {
 		return fmt.Errorf("cannot set %s field value", name)
+	}
+
+	// nodePricing is a JSON document. The HTML sanitizer escapes quotes
+	// (for example, " becomes &#34;), which corrupts JSON before it is
+	// parsed by CustomProvider. Validate it as JSON and preserve it verbatim.
+	if strings.EqualFold(name, "nodePricing") {
+		if value != "" {
+			var parsed map[string]map[string]string
+			if err := json.Unmarshal([]byte(value), &parsed); err != nil {
+				return fmt.Errorf("invalid nodePricing JSON: %w", err)
+			}
+		}
+		structFieldValue.SetString(value)
+		return nil
 	}
 
 	// If the custom pricing field is expected to be a string representation

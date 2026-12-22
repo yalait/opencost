@@ -6,6 +6,30 @@ import (
 	"testing"
 )
 
+func TestSetCustomPricingFieldNodePricingPreservesJSON(t *testing.T) {
+	cp := &CustomPricing{}
+	raw := `{"gpu-standard-v4":{"CPU":"1.1529","RAM":"0.30744","GPU":"1016.9"}}`
+	if err := SetCustomPricingField(cp, "NodePricing", raw); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cp.NodePricing != raw {
+		t.Fatalf("nodePricing was modified: got %q, want %q", cp.NodePricing, raw)
+	}
+}
+
+func TestSetCustomPricingFieldNodePricingRejectsInvalidJSON(t *testing.T) {
+	cp := &CustomPricing{}
+	assertErr(t, SetCustomPricingField(cp, "NodePricing", `{"gpu-standard-v4":`))
+	assertErr(t, SetCustomPricingField(cp, "NodePricing", `{"gpu-standard-v4":{"GPU":123}}`))
+}
+
+func assertErr(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+}
+
 func TestSetSetCustomPricingField(t *testing.T) {
 	defaultValue := "1.0"
 
