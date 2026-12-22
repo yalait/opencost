@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -151,6 +152,7 @@ func (ci *CloudCostIntegration) GetCloudCost(start, end time.Time) (*opencost.Cl
 		return nil, err
 	}
 	provider := ci.Configuration.Provider()
+	aggregates := make(map[string]*opencost.CloudCost)
 	err = source.EachDocument(context.Background(), start, end, func(doc sourceDocument) error {
 		rows, err := parseRows(doc, cfg)
 		if err != nil {
@@ -166,7 +168,17 @@ func (ci *CloudCostIntegration) GetCloudCost(start, end time.Time) (*opencost.Cl
 			}
 			dayStart := time.Date(rowDate.Year(), rowDate.Month(), rowDate.Day(), 0, 0, 0, 0, time.UTC)
 			dayEnd := dayStart.Add(24 * time.Hour)
-			ccsr.LoadCloudCost(cloudCostFromRow(provider, cfg, row, dayStart, dayEnd))
+			cc := cloudCostFromRow(provider, cfg, row, dayStart, dayEnd)
+			key := cloudCostAggregateKey(cc)
+			if existing, ok := aggregates[key]; ok {
+				existing.ListCost.Cost += cc.ListCost.Cost
+				existing.NetCost.Cost += cc.NetCost.Cost
+				existing.AmortizedNetCost.Cost += cc.AmortizedNetCost.Cost
+				existing.InvoicedCost.Cost += cc.InvoicedCost.Cost
+				existing.AmortizedCost.Cost += cc.AmortizedCost.Cost
+				continue
+			}
+			aggregates[key] = cc
 		}
 		return nil
 	})
@@ -174,8 +186,41 @@ func (ci *CloudCostIntegration) GetCloudCost(start, end time.Time) (*opencost.Cl
 		ci.ConnectionStatus = cloud.FailedConnection
 		return nil, fmt.Errorf("s3billing: read documents: %w", err)
 	}
+	for _, cc := range aggregates {
+		if cc.ListCost.Cost == 0 && cc.NetCost.Cost == 0 {
+			continue
+		}
+		ccsr.LoadCloudCost(cc)
+	}
 	ci.ConnectionStatus = cloud.SuccessfulConnection
 	return ccsr, nil
+}
+
+func cloudCostAggregateKey(cc *opencost.CloudCost) string {
+	p := cc.Properties
+	labelKeys := make([]string, 0, len(p.Labels))
+	for key := range p.Labels {
+		labelKeys = append(labelKeys, key)
+	}
+	sort.Strings(labelKeys)
+	labels := make([]string, 0, len(labelKeys))
+	for _, key := range labelKeys {
+		labels = append(labels, key+"="+p.Labels[key])
+	}
+	return strings.Join([]string{
+		cc.Window.Start().UTC().Format("2006-01-02"),
+		p.ProviderID,
+		p.Provider,
+		p.AccountID,
+		p.AccountName,
+		p.InvoiceEntityID,
+		p.InvoiceEntityName,
+		p.RegionID,
+		p.AvailabilityZone,
+		p.Service,
+		p.Category,
+		strings.Join(labels, ","),
+	}, "\x00")
 }
 
 func (ci *CloudCostIntegration) GetStatus() cloud.ConnectionStatus {
@@ -209,7 +254,7 @@ func matchesCloudCostFilters(cfg *Config, row costRow) bool {
 
 func cloudCostFromRow(provider string, cfg *Config, row costRow, start, end time.Time) *opencost.CloudCost {
 	service := firstNonEmptyValue(row.ServiceName, row.ServiceID, row.Description, "Unallocated")
-	providerID := firstNonEmptyValue(row.ResourceID, row.SKUID, row.ServiceID, service)
+	providerID := firstNonEmptyValue(row.SKUID, row.ServiceID, service)
 	accountID := firstNonEmptyValue(row.AccountID, row.CloudID)
 	labels := opencost.CloudCostLabels{
 		"service_id": row.ServiceID,
