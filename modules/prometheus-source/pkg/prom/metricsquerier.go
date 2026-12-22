@@ -521,18 +521,35 @@ func buildNodeCPUModeTotalQuery(cfg *OpenCostPrometheusConfig, durStr string, mi
 		nodeLabel = source.KubernetesNodeLabel
 	}
 
-	nodeRate := fmt.Sprintf(`rate(node_cpu_seconds_total{%s}[%s:%dm])`, cfg.ClusterFilter, durStr, minsPerResolution)
-	if nodeLabel != source.KubernetesNodeLabel {
-		nodeRate = fmt.Sprintf(`label_replace(%s, %q, "$1", %q, "(.*)")`, nodeRate, source.KubernetesNodeLabel, nodeLabel)
-	}
-
 	groupLabels := []string{source.KubernetesNodeLabel}
 	if cfg.NodeUIDLabel != "" {
 		groupLabels = append(groupLabels, cfg.NodeUIDLabel)
 	}
 	groupLabels = append(groupLabels, cfg.ClusterLabel, "mode")
+	by := strings.Join(groupLabels, ", ")
 
-	return fmt.Sprintf(`sum(%s) by (%s)`, nodeRate, strings.Join(groupLabels, ", "))
+	build := func(selector string) string {
+		nodeRate := fmt.Sprintf(`rate(%s[%s:%dm])`, selector, durStr, minsPerResolution)
+		if nodeLabel != source.KubernetesNodeLabel {
+			nodeRate = fmt.Sprintf(`label_replace(%s, %q, "$1", %q, "(.*)")`, nodeRate, source.KubernetesNodeLabel, nodeLabel)
+		}
+		return fmt.Sprintf(`sum(%s) by (%s)`, nodeRate, by)
+	}
+
+	if len(cfg.NodeCPUModes) > 0 {
+		queries := make([]string, 0, len(cfg.NodeCPUModes))
+		for _, mode := range cfg.NodeCPUModes {
+			selector := fmt.Sprintf(`node_cpu_seconds_total{mode=%q}`, mode)
+			if cfg.ClusterFilter != "" {
+				selector = fmt.Sprintf(`node_cpu_seconds_total{%s,mode=%q}`, cfg.ClusterFilter, mode)
+			}
+			queries = append(queries, build(selector))
+		}
+		return strings.Join(queries, " or ")
+	}
+
+	selector := fmt.Sprintf(`node_cpu_seconds_total{%s}`, cfg.ClusterFilter)
+	return build(selector)
 }
 
 func buildNodeRAMPercentQuery(cfg *OpenCostPrometheusConfig, durStr string, minsPerResolution int, namespaceSelector string) string {
@@ -582,6 +599,7 @@ func (pds *PrometheusMetricsQuerier) QueryNodeCPUModeTotal(start, end time.Time)
 	ctx := pds.promContexts.NewNamedContext(ClusterContextName)
 	return source.NewFuture(source.DecodeNodeCPUModeTotalResult, ctx.QueryAtTime(queryCPUModeTotal, end))
 }
+
 func (pds *PrometheusMetricsQuerier) QueryNodeRAMSystemPercent(start, end time.Time) *source.Future[source.NodeRAMSystemPercentResult] {
 	const queryName = "QueryNodeRAMSystemPercent"
 

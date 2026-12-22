@@ -45,6 +45,7 @@ type OpenCostPrometheusConfig struct {
 	NodeLabel             string
 	ContainerNameLabel    string
 	NodeUIDLabel          string
+	NodeCPUModes          []string
 	DataResolution        time.Duration
 	DataResolutionMinutes int
 }
@@ -85,6 +86,7 @@ func NewOpenCostPrometheusConfigFromEnv() (*OpenCostPrometheusConfig, error) {
 		return nil, err
 	}
 	nodeUIDLabel := env.GetPromNodeUIDLabel()
+	nodeCPUModes := env.GetPromNodeCPUModes()
 	if nodeUIDLabel != "" {
 		if err := validatePrometheusLabelName(env.PromNodeUIDLabelEnvVar, nodeUIDLabel); err != nil {
 			return nil, err
@@ -180,6 +182,7 @@ func NewOpenCostPrometheusConfigFromEnv() (*OpenCostPrometheusConfig, error) {
 		NodeLabel:             nodeLabel,
 		ContainerNameLabel:    containerNameLabel,
 		NodeUIDLabel:          nodeUIDLabel,
+		NodeCPUModes:          nodeCPUModes,
 		DataResolution:        dataResolution,
 		DataResolutionMinutes: resolutionMinutes,
 	}, nil

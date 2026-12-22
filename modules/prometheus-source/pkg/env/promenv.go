@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/env"
@@ -29,6 +30,7 @@ const (
 	PromNodeLabelEnvVar          = "PROM_NODE_LABEL"
 	PromContainerNameLabelEnvVar = "PROM_CONTAINER_NAME_LABEL"
 	PromNodeUIDLabelEnvVar       = "PROM_NODE_UID_LABEL"
+	PromNodeCPUModesEnvVar       = "PROM_NODE_CPU_MODES"
 
 	PrometheusHeaderXScopeOrgIdEnvVar = "PROMETHEUS_HEADER_X_SCOPE_ORGID"
 	InsecureSkipVerifyEnvVar          = "INSECURE_SKIP_VERIFY"
@@ -176,6 +178,22 @@ func GetPrometheusMaxQueryDuration() time.Duration {
 }
 
 // GetPromClusterLabel returns the environment variable value for PromClusterIDLabel
+func GetPromNodeCPUModes() []string {
+	raw := strings.TrimSpace(env.Get(PromNodeCPUModesEnvVar, ""))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	modes := make([]string, 0, len(parts))
+	for _, part := range parts {
+		mode := strings.TrimSpace(part)
+		if mode != "" {
+			modes = append(modes, mode)
+		}
+	}
+	return modes
+}
+
 func GetPromClusterLabel() string {
 	return env.Get(PromClusterIDLabelEnvVar, "cluster_id")
 }

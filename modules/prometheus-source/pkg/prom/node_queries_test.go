@@ -36,6 +36,16 @@ func TestBuildNodeCPUModeTotalQuery(t *testing.T) {
 			},
 			want: `sum(label_replace(rate(node_cpu_seconds_total{}[1h:5m]), "kubernetes_node", "$1", "nodename", "(.*)")) by (kubernetes_node, node_uid, cluster_id, mode)`,
 		},
+		{
+			name: "configured cpu modes",
+			cfg: OpenCostPrometheusConfig{
+				ClusterLabel:  "prom_cluster",
+				ClusterFilter: `prom_cluster="prod"`,
+				NodeLabel:     "nodename",
+				NodeCPUModes:  []string{"idle", "user", "system"},
+			},
+			want: `sum(label_replace(rate(node_cpu_seconds_total{prom_cluster="prod",mode="idle"}[1h:5m]), "kubernetes_node", "$1", "nodename", "(.*)")) by (kubernetes_node, prom_cluster, mode) or sum(label_replace(rate(node_cpu_seconds_total{prom_cluster="prod",mode="user"}[1h:5m]), "kubernetes_node", "$1", "nodename", "(.*)")) by (kubernetes_node, prom_cluster, mode) or sum(label_replace(rate(node_cpu_seconds_total{prom_cluster="prod",mode="system"}[1h:5m]), "kubernetes_node", "$1", "nodename", "(.*)")) by (kubernetes_node, prom_cluster, mode)`,
+		},
 	}
 
 	for _, tt := range tests {
