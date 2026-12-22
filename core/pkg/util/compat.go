@@ -1,8 +1,6 @@
 package util
 
 import (
-	"strings"
-
 	"github.com/opencost/opencost/core/pkg/env"
 	v1 "k8s.io/api/core/v1"
 )
@@ -10,6 +8,10 @@ import (
 // See https://kubernetes.io/docs/reference/labels-annotations-taints/
 
 func GetZone(labels map[string]string) (string, bool) {
+	if label := env.Get(env.NodeZoneLabelEnvVar, ""); label != "" {
+		value, ok := labels[label]
+		return value, ok && value != ""
+	}
 	if _, ok := labels[v1.LabelTopologyZone]; ok { // Label as of 1.17
 		return labels[v1.LabelTopologyZone], true
 	} else if _, ok := labels[v1.LabelZoneFailureDomain]; ok { // deprecated label
@@ -20,16 +22,14 @@ func GetZone(labels map[string]string) (string, bool) {
 }
 
 func GetRegion(labels map[string]string) (string, bool) {
+	if label := env.Get(env.NodeRegionLabelEnvVar, ""); label != "" {
+		value, ok := labels[label]
+		return value, ok && value != ""
+	}
 	if _, ok := labels[v1.LabelTopologyRegion]; ok { // Label as of 1.17
 		return labels[v1.LabelTopologyRegion], true
 	} else if _, ok := labels[v1.LabelZoneRegion]; ok { // deprecated label
 		return labels[v1.LabelZoneRegion], true
-	} else if env.GetBool(env.NodeRegionFromZoneEnvVar, false) {
-		if zone, ok := GetZone(labels); ok {
-			if idx := strings.LastIndex(zone, "-"); idx > 0 {
-				return zone[:idx], true
-			}
-		}
 	}
 	return "", false
 }

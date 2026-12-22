@@ -5,9 +5,10 @@ import (
 )
 
 func TestGetRegion(t *testing.T) {
-	t.Setenv("NODE_REGION_FROM_ZONE", "true")
 	tests := map[string]struct {
 		labels map[string]string
+		envKey string
+		envVal string
 		want   string
 		found  bool
 	}{
@@ -21,15 +22,31 @@ func TestGetRegion(t *testing.T) {
 			want:   "ru-central1",
 			found:  true,
 		},
-		"zone fallback enabled": {
+		"zone is not implicitly region": {
 			labels: map[string]string{"topology.kubernetes.io/zone": "ru-central1-a"},
+			want:   "",
+			found:  false,
+		},
+		"configured label": {
+			labels: map[string]string{"topology.kubernetes.io/zone": "ru-central1-a"},
+			envKey: "NODE_REGION_LABEL",
+			envVal: "topology.kubernetes.io/zone",
+			want:   "ru-central1-a",
+			found:  true,
+		},
+		"configured custom label": {
+			labels: map[string]string{"custom/region": "ru-central1"},
+			envKey: "NODE_REGION_LABEL",
+			envVal: "custom/region",
 			want:   "ru-central1",
 			found:  true,
 		},
-		"zone fallback deprecated enabled": {
-			labels: map[string]string{"failure-domain.beta.kubernetes.io/zone": "ru-central1-b"},
-			want:   "ru-central1",
-			found:  true,
+		"configured label missing": {
+			labels: map[string]string{"topology.kubernetes.io/region": "ru-central1"},
+			envKey: "NODE_REGION_LABEL",
+			envVal: "custom/region",
+			want:   "",
+			found:  false,
 		},
 		"missing": {
 			labels: map[string]string{},
@@ -39,6 +56,9 @@ func TestGetRegion(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			if tt.envKey != "" {
+				t.Setenv(tt.envKey, tt.envVal)
+			}
 			got, found := GetRegion(tt.labels)
 			if found != tt.found || got != tt.want {
 				t.Fatalf("GetRegion() = (%q, %v), want (%q, %v)", got, found, tt.want, tt.found)
@@ -47,11 +67,10 @@ func TestGetRegion(t *testing.T) {
 	}
 }
 
-func TestGetRegionFromZoneDisabled(t *testing.T) {
-	t.Setenv("NODE_REGION_FROM_ZONE", "false")
-	got, found := GetRegion(map[string]string{"topology.kubernetes.io/zone": "ru-central1-a"})
-	if found || got != "" {
-		t.Fatalf("GetRegion() = (%q, %v), want (\"\", false)", got, found)
+func TestGetZoneConfiguredLabel(t *testing.T) {
+	t.Setenv("NODE_ZONE_LABEL", "custom/zone")
+	if got, ok := GetZone(map[string]string{"custom/zone": "ru-central1-a"}); !ok || got != "ru-central1-a" {
+		t.Fatalf("GetZone() = (%q, %v), want (%q, true)", got, ok, "ru-central1-a")
 	}
 }
 

@@ -11,11 +11,12 @@ const (
 )
 
 const (
-	APIPortEnvVar            = "API_PORT"
-	ClusterIDEnvVar          = "CLUSTER_ID"
-	NodeRegionFromZoneEnvVar = "NODE_REGION_FROM_ZONE"
-	AppNameEnvVar            = "APP_NAME"
-	ConfigPathEnvVar         = "CONFIG_PATH"
+	APIPortEnvVar         = "API_PORT"
+	ClusterIDEnvVar       = "CLUSTER_ID"
+	NodeRegionLabelEnvVar = "NODE_REGION_LABEL"
+	NodeZoneLabelEnvVar   = "NODE_ZONE_LABEL"
+	AppNameEnvVar         = "APP_NAME"
+	ConfigPathEnvVar      = "CONFIG_PATH"
 
 	PProfEnabledEnvVar = "PPROF_ENABLED"
 
